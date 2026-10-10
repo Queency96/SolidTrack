@@ -40,19 +40,14 @@ import hashlib
 import hmac
 import json
 import logging
-
 from decimal import Decimal
-
 from django.conf import settings
 from django.db import transaction
 from django.utils import timezone
-
 from order.models import (
     Order,
     OrderPayment,
 )
-from wallet.service.wallet_service import WalletService
-
 from .exceptions import (
     InvalidWebhookSignature,
     PaymentProviderError,

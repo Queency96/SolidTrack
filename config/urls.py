@@ -58,13 +58,22 @@ urlpatterns = [
     # Category routes remain at the root because existing
     # clients reference them without the "vendors/" prefix.
     #
-    # GET /api/categories/
-    # GET /api/categories/<slug>/
-    # GET /api/categories/<slug>/options/
-    # GET/POST /api/categories/admin/
-    # GET/PUT/PATCH/DELETE /api/categories/admin/<uuid>/
-    #
     path("", include("vendors.urls.product_category")),
+
+    # ============================================================
+    # Dispatch (offers, assignments, dispatch triggers)
+    # ============================================================
+    #
+    # Offers:              /api/dispatch/offers/
+    # Rider offer response: /api/dispatch/offers/<uuid>/respond/
+    # Assignments:         /api/dispatch/assignments/
+    # Assignment progress: /api/dispatch/assignments/<uuid>/<action>/
+    # Admin dispatch:      /api/dispatch/deliveries/<uuid>/dispatch/
+    #
+    path(
+        "dispatch/",
+        include("deliveries.dispatch.views.urls"),
+    ),
 
     # ============================================================
     # Customers

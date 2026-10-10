@@ -22,7 +22,10 @@ from deliveries.serializers import (
 )
 from deliveries.dispatch.coordinator import DispatchCoordinator
 from deliveries.dispatch.assignment import AssignmentService
-from deliveries.dispatch.exceptions import InvalidOfferState
+from deliveries.dispatch.exceptions import (
+    InvalidAssignmentState,
+    InvalidOfferState,
+)
 
 
 # ==========================================================
@@ -58,7 +61,13 @@ class TriggerDispatchView(GenericAPIView):
 
 class DispatchDeliveryView(GenericAPIView):
     """
-    Start or retry dispatch for a delivery.
+    Start dispatch for a delivery that is not yet terminal.
+
+    This is the normal admin "dispatch now" action. It
+    refuses to operate on CANCELLED or DELIVERED deliveries.
+
+    To restart a cancelled delivery, use
+    AdminRetryDispatchView instead.
     """
 
     permission_classes = [IsAdminUser]
@@ -66,6 +75,109 @@ class DispatchDeliveryView(GenericAPIView):
 
     def post(self, request, pk):
         delivery = get_object_or_404(Delivery, pk=pk)
+
+        result = DispatchCoordinator.dispatch(delivery)
+
+        return Response(
+            DispatchResultSerializer(result).data,
+            status=(
+                status.HTTP_200_OK
+                if result.success
+                else status.HTTP_400_BAD_REQUEST
+            ),
+        )
+
+
+class AdminRetryDispatchView(GenericAPIView):
+    """
+    Restart dispatch for a CANCELLED delivery.
+
+    Flow
+    ----
+    1. If the delivery is CANCELLED, restart its cancelled
+       assignment via AssignmentService.
+       restart_cancelled_assignment, which moves the
+       delivery back to WAITING_FOR_RIDER.
+    2. Run DispatchCoordinator.dispatch() to begin a fresh
+       dispatch cycle.
+
+    Why this differs from DispatchDeliveryView
+    ------------------------------------------
+    DispatchCoordinator.dispatch() refuses to operate on
+    terminal (CANCELLED) deliveries. To dispatch a
+    cancelled delivery, the assignment must first be
+    explicitly restarted by admin/staff. This view
+    orchestrates both steps in one call.
+
+    Admin-only.
+
+    Preconditions
+    -------------
+    - Delivery status is CANCELLED.
+    - The delivery has a DeliveryAssignment in
+      CANCELLED + inactive state.
+
+    On success the delivery is dispatched afresh and a
+    new DeliveryOffer is created for the next eligible
+    rider.
+    """
+
+    permission_classes = [IsAdminUser]
+    serializer_class = DispatchResultSerializer
+
+    def post(self, request, pk):
+
+        delivery = get_object_or_404(Delivery, pk=pk)
+
+        # --------------------------------------------------
+        # Step 1 — if the delivery is CANCELLED, restart
+        # the cancelled assignment first.
+        # --------------------------------------------------
+
+        if delivery.status == Delivery.DeliveryStatus.CANCELLED:
+
+            assignment = (
+                DeliveryAssignment.objects
+                .filter(delivery=delivery)
+                .order_by("-assigned_at")
+                .first()
+            )
+
+            if assignment is None:
+                return Response(
+                    {
+                        "success": False,
+                        "message": (
+                            "Delivery has no assignment to "
+                            "restart."
+                        ),
+                    },
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+
+            try:
+                AssignmentService.restart_cancelled_assignment(
+                    assignment=assignment,
+                    restarted_by=request.user,
+                )
+            except InvalidAssignmentState as exc:
+                return Response(
+                    {
+                        "success": False,
+                        "message": str(exc),
+                    },
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+
+            delivery.refresh_from_db()
+
+        # --------------------------------------------------
+        # Step 2 — dispatch as normal.
+        #
+        # DispatchDeliveryView could do this step alone, but
+        # this view exists because it also handles the
+        # restart-in-place case in one endpoint.
+        # --------------------------------------------------
 
         result = DispatchCoordinator.dispatch(delivery)
 

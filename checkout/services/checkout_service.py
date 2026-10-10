@@ -1340,12 +1340,16 @@ class CheckoutService:
         checkout.
         """
 
+        wallet = WalletService.get_or_create_wallet(
+            user=customer,
+        )
+
         reference = f"ORDER-{order.pk}"
 
         try:
 
             WalletService.debit(
-                user=customer,
+                wallet=wallet,
                 amount=amount,
                 reference=reference,
                 description=(

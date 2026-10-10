@@ -1,9 +1,9 @@
 from django.urls import path
 
 from .views import (
-    DispatchDeliveryCreatedView,
+    TriggerDispatchView,
     DispatchDeliveryView,
-    RetryDispatchView,
+    AdminRetryDispatchView,
     DeliveryOfferResponseView,
     ExpireDeliveryOfferView,
     DeliveryAssignmentDetailView,
@@ -18,7 +18,7 @@ from .views import (
     StartDeliveryView,
     ArriveDestinationView,
     CompleteDeliveryView,
-    CancelAssignmentView,
+    AdminCancelAssignmentView,
 )
 
 urlpatterns = [
@@ -35,13 +35,13 @@ urlpatterns = [
 
     path(
         "deliveries/<uuid:pk>/dispatch/retry/",
-        RetryDispatchView.as_view(),
+        AdminRetryDispatchView.as_view(),
         name="retry-dispatch",
     ),
 
     path(
         "deliveries/<uuid:pk>/dispatch/create/",
-        DispatchDeliveryCreatedView.as_view(),
+        TriggerDispatchView.as_view(),
         name="dispatch-created",
     ),
 
@@ -139,7 +139,7 @@ urlpatterns = [
 
     path(
         "assignments/<uuid:pk>/cancel/",
-        CancelAssignmentView.as_view(),
+        AdminCancelAssignmentView.as_view(),
         name="assignment-cancel",
     ),
 
