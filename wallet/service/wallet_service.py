@@ -319,7 +319,7 @@ class WalletService:
 
         locked_wallet = (
             Wallet.objects
-            .select_for_update()
+            .select_for_update(of=("self",))
             .get(pk=wallet.pk)
         )
 
@@ -437,7 +437,7 @@ class WalletService:
 
             return (
                 Wallet.objects
-                .select_for_update()
+                .select_for_update(of=("self",))
                 .get(user=user)
             )
 
@@ -457,7 +457,7 @@ class WalletService:
 
             return (
                 Wallet.objects
-                .select_for_update()
+                .select_for_update(of=("self",))
                 .get(user=user)
             )
 

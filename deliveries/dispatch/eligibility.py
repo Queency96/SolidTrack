@@ -82,7 +82,8 @@ class RiderEligibilityService:
             .filter(
                 role=User.Roles.RIDER,
                 is_active=True,
-                is_verified=True,
+                is_email_verified=True,
+                is_phone_verified=True,
                 rider_profile__is_online=True,
                 rider_profile__is_available=True,
                 rider_profile__verification_status=(
@@ -273,20 +274,6 @@ class RiderEligibilityService:
         on RiderProfile, so no filtering is performed.
         """
 
-        # Reserved for future capacity rules.
-        #
-        # package_weight = getattr(
-        #     delivery,
-        #     "package_weight",
-        #     None,
-        # )
-        #
-        # package_size = getattr(
-        #     delivery,
-        #     "package_size",
-        #     None,
-        # )
-
         return riders
 
     # ==================================================
@@ -348,7 +335,10 @@ class RiderEligibilityService:
         if not rider.is_active:
             return False
 
-        if not rider.is_verified:
+        if not (
+            rider.is_email_verified
+            and rider.is_phone_verified
+        ):
             return False
 
         if getattr(

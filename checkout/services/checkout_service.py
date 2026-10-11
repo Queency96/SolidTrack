@@ -443,7 +443,7 @@ class CheckoutService:
 
         locked_cart = (
             cart.__class__.objects
-            .select_for_update()
+            .select_for_update(of=("self",))
             .filter(pk=cart.pk)
             .first()
         )
@@ -508,7 +508,7 @@ class CheckoutService:
 
                     variant = (
                         ProductVariant.objects
-                        .select_for_update()
+                        .select_for_update(of=("self",))
                         .select_related("product")
                         .get(pk=cart_item.variant_id)
                     )
@@ -524,7 +524,7 @@ class CheckoutService:
 
                     product = (
                         Product.objects
-                        .select_for_update()
+                        .select_for_update(of=("self",))
                         .select_related("store")
                         .get(pk=cart_item.product_id)
                     )
@@ -577,7 +577,7 @@ class CheckoutService:
 
                     product = (
                         Product.objects
-                        .select_for_update()
+                        .select_for_update(of=("self",))
                         .select_related("store")
                         .get(pk=cart_item.product_id)
                     )

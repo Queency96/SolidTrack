@@ -55,7 +55,7 @@ class RiderEarningService:
 
         earning = (
             RiderEarning.objects
-            .select_for_update()
+            .select_for_update(of=("self",))
             .select_related("rider", "assignment")
             .get(pk=earning.pk)
         )
@@ -93,7 +93,7 @@ class RiderEarningService:
 
         wallet = (
             Wallet.objects
-            .select_for_update()
+            .select_for_update(of=("self",))
             .filter(user=rider)
             .first()
         )

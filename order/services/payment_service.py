@@ -105,7 +105,7 @@ class PaymentService:
 
         payment = (
             OrderPayment.objects
-            .select_for_update()
+            .select_for_update(of=("self",))
             .filter(
                 order=order,
                 status=OrderPayment.PaymentStatus.PENDING,
@@ -260,7 +260,7 @@ class PaymentService:
 
         payment = (
             OrderPayment.objects
-            .select_for_update()
+            .select_for_update(of=("self",))
             .filter(
                 order=order,
                 status=OrderPayment.PaymentStatus.PENDING,
@@ -369,7 +369,7 @@ class PaymentService:
 
         payment = (
             OrderPayment.objects
-            .select_for_update()
+            .select_for_update(of=("self",))
             .filter(order=order)
             .order_by("-created_at")
             .first()
@@ -491,7 +491,7 @@ class PaymentService:
 
             payment = (
                 OrderPayment.objects
-                .select_for_update()
+                .select_for_update(of=("self",))
                 .filter(provider_reference=reference)
                 .first()
             )
@@ -500,7 +500,7 @@ class PaymentService:
 
             payment = (
                 OrderPayment.objects
-                .select_for_update()
+                .select_for_update(of=("self",))
                 .filter(pk=metadata["payment_id"])
                 .first()
             )
@@ -581,7 +581,7 @@ class PaymentService:
 
         order = (
             Order.objects
-            .select_for_update()
+            .select_for_update(of=("self",))
             .get(pk=payment.order_id)
         )
 

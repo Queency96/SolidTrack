@@ -57,7 +57,11 @@ class VendorProfile(TimeStampedModel):
         default="",
     )
 
-    company_name = models.CharField(max_length=255)
+    company_name = models.CharField(
+        max_length=255,
+        blank=True,
+        default="",
+    )
 
     business_registration_number = models.CharField(
         max_length=100,
@@ -96,10 +100,16 @@ class VendorProfile(TimeStampedModel):
 
     def clean(self):
 
-        if not self.company_name.strip():
-            raise ValidationError(
-                {"company_name": "Company name cannot be empty."}
-            )
+        # company_name is required only once the vendor is
+        # approved. It stays empty during initial signup until
+        # the vendor fills out their business profile.
+        if self.verification_status == self.VerificationStatus.APPROVED:
+            if not self.company_name.strip():
+                raise ValidationError(
+                    {"company_name": (
+                        "Company name is required before approval."
+                    )}
+                )
 
         if self.verification_status == self.VerificationStatus.APPROVED:
             if self.approved_at is None:

@@ -20,6 +20,9 @@ class RiderMatch:
     • Store scoring information
     • Store score breakdown
     • Store ranking metadata
+    • Expose rider metrics (rating, rates, experience)
+      as flat properties so dispatch strategies never
+      touch Django models directly
 
     RiderMatch does NOT:
         • Find riders
@@ -489,6 +492,127 @@ class RiderMatch:
         )
 
     # ==================================================
+    # Rider Metrics
+    # ==================================================
+    #
+    # Derived properties that proxy through to the
+    # rider's RiderProfile and RiderStatistics rows.
+    #
+    # Dispatch strategies read these flat properties
+    # so they never access Django models directly.
+    #
+    # All getters are defensive: missing profiles,
+    # missing statistics rows, and missing attributes
+    # degrade to neutral defaults instead of raising.
+    # ==================================================
+
+    @property
+    def rating(self) -> Decimal:
+        """
+        Rider rating from RiderProfile.
+
+        Defaults to Decimal('0.00') when the profile
+        or rating is missing.
+        """
+        try:
+            profile = getattr(
+                self.rider,
+                "rider_profile",
+                None,
+            )
+        except Exception:
+            profile = None
+
+        value = getattr(
+            profile,
+            "rating",
+            None,
+        )
+
+        return self._to_decimal(
+            value,
+            Decimal("0.00"),
+        )
+
+    def _get_statistics(self):
+        """
+        Return the rider's RiderStatistics row, or None
+        when it is missing.
+        """
+        try:
+            return getattr(
+                self.rider,
+                "rider_statistics",
+                None,
+            )
+        except Exception:
+            return None
+
+    def _stat_decimal(
+        self,
+        attr: str,
+        default: Decimal,
+    ) -> Decimal:
+        """
+        Safely read a Decimal value from the rider's
+        RiderStatistics row.
+        """
+        stats = self._get_statistics()
+
+        value = getattr(
+            stats,
+            attr,
+            None,
+        )
+
+        return self._to_decimal(
+            value,
+            default,
+        )
+
+    @property
+    def acceptance_rate(self) -> Decimal:
+        return self._stat_decimal(
+            "acceptance_rate",
+            Decimal("0.00"),
+        )
+
+    @property
+    def completion_rate(self) -> Decimal:
+        return self._stat_decimal(
+            "completion_rate",
+            Decimal("0.00"),
+        )
+
+    @property
+    def cancellation_rate(self) -> Decimal:
+        return self._stat_decimal(
+            "cancellation_rate",
+            Decimal("0.00"),
+        )
+
+    @property
+    def completed_deliveries(self) -> int:
+        value = self._stat_decimal(
+            "completed_deliveries",
+            Decimal("0"),
+        )
+
+        return int(value)
+
+    @property
+    def active_jobs(self) -> int:
+        """
+        Alias for active_delivery_count.
+
+        Used by the customer_priority, vendor_priority,
+        and fair_distribution strategies.
+        """
+        return int(
+            self.active_delivery_count or 0,
+        )
+
+    # ==================================================
     # Serialization
     # ==================================================
 
@@ -553,14 +677,24 @@ class RiderMatch:
     @staticmethod
     def _to_decimal(
         value,
-        default=Decimal("0"),
+        default: Decimal = Decimal("0"),
     ) -> Decimal:
         """
         Safely convert a value to Decimal.
+
+        Decimal inputs are returned directly.
+        None returns the supplied default.
+        Unparseable values return the supplied default.
         """
 
         if value is None:
             return default
+
+        if isinstance(
+            value,
+            Decimal,
+        ):
+            return value
 
         try:
 
@@ -582,35 +716,22 @@ class RiderMatch:
         value,
     ) -> Decimal:
         """
-        Normalize a score to a finite,
-        non-negative Decimal.
+        Normalize a score to a finite, non-negative
+        Decimal.
+
+        Defensive by design: invalid or non-finite
+        values degrade to Decimal('0') rather than
+        raising, so a scoring bug can never tear down
+        the dispatch pipeline.
         """
 
-        if value is None:
-            raise ValueError(
-                "Score cannot be None."
-            )
-
-        try:
-
-            value = Decimal(
-                str(value),
-            )
-
-        except (
-            InvalidOperation,
-            TypeError,
-            ValueError,
-        ) as exc:
-
-            raise ValueError(
-                f"Invalid score: {value!r}."
-            ) from exc
+        value = cls._to_decimal(
+            value,
+            Decimal("0"),
+        )
 
         if not value.is_finite():
-            raise ValueError(
-                f"Score must be finite: {value!r}."
-            )
+            return Decimal("0")
 
         return max(
             value,

@@ -72,7 +72,7 @@ class DeliveryService:
 
         fulfillment = (
             fulfillment.__class__.objects
-            .select_for_update()
+            .select_for_update(of=("self",))
             .select_related(
                 "order",
                 "order__customer",
@@ -127,7 +127,7 @@ class DeliveryService:
                 "Destination address is required."
             )
 
-        package_size = data.get("package_size")
+        package_size = data.pop("package_size", None)
 
         if not package_size:
 
@@ -222,6 +222,18 @@ class DeliveryService:
             address=destination_data,
             label="destination",
         )
+
+        # Translate any legacy "instructions" key into the
+        # DeliveryAddress.landmark field. Prefer "landmark" when
+        # both are present.
+        if (
+            "instructions" in destination_data
+            and "landmark" not in destination_data
+        ):
+            destination_data = dict(destination_data)
+            destination_data["landmark"] = (
+                destination_data.pop("instructions")
+            )
 
         DeliveryAddress.objects.create(
             delivery=delivery,

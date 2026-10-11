@@ -572,7 +572,7 @@ class DeliveryOfferService:
         try:
             return (
                 DeliveryOffer.objects
-                .select_for_update()
+                .select_for_update(of=("self",))
                 .select_related("delivery", "rider")
                 .get(pk=offer_id)
             )
@@ -619,7 +619,7 @@ class DeliveryOfferService:
         try:
             return (
                 Delivery.objects
-                .select_for_update()
+                .select_for_update(of=("self",))
                 .select_related(
                     "customer",
                     "vendor",

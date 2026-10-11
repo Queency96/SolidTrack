@@ -94,7 +94,7 @@ class RefundService:
 
         wallet = (
             Wallet.objects
-            .select_for_update()
+            .select_for_update(of=("self",))
             .filter(user=customer)
             .first()
         )

@@ -57,7 +57,7 @@ class PackageService:
 
         fulfillment = (
             fulfillment.__class__.objects
-            .select_for_update()
+            .select_for_update(of=("self",))
             .get(pk=fulfillment.pk)
         )
 

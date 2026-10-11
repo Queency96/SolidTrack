@@ -292,7 +292,7 @@ class DispatchCoordinator:
 
                 locked_offer = (
                     DeliveryOffer.objects
-                    .select_for_update()
+                    .select_for_update(of=("self",))
                     .select_related("rider")
                     .get(pk=offer.pk)
                 )
@@ -535,7 +535,7 @@ class DispatchCoordinator:
     def _lock_delivery(delivery_id):
         return (
             Delivery.objects
-            .select_for_update()
+            .select_for_update(of=("self",))
             .select_related(
                 "customer",
                 "vendor",

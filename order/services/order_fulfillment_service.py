@@ -422,7 +422,7 @@ class OrderFulfillmentService:
 
         existing = (
             Delivery.objects
-            .select_for_update()
+            .select_for_update(of=("self",))
             .filter(fulfillment=fulfillment)
             .first()
         )
@@ -470,7 +470,7 @@ class OrderFulfillmentService:
             ),
             "latitude": fulfillment.delivery_latitude,
             "longitude": fulfillment.delivery_longitude,
-            "instructions": (
+            "landmark": (
                 fulfillment.delivery_instructions or ""
             ),
             "contact_name": (
@@ -632,14 +632,14 @@ class OrderFulfillmentService:
 
         delivery = (
             Delivery.objects
-            .select_for_update()
+            .select_for_update(of=("self",))
             .select_related("fulfillment")
             .get(pk=delivery.pk)
         )
 
         assignment = (
             DeliveryAssignment.objects
-            .select_for_update()
+            .select_for_update(of=("self",))
             .filter(
                 delivery_id=delivery.pk,
                 rider=rider,
@@ -849,7 +849,7 @@ class OrderFulfillmentService:
 
         delivery = (
             Delivery.objects
-            .select_for_update()
+            .select_for_update(of=("self",))
             .filter(fulfillment=fulfillment)
             .first()
         )
@@ -1395,7 +1395,7 @@ class OrderFulfillmentService:
 
         return (
             OrderFulfillment.objects
-            .select_for_update()
+            .select_for_update(of=("self",))
             .select_related(
                 "order",
                 "store",
@@ -1414,7 +1414,7 @@ class OrderFulfillmentService:
 
         return (
             Package.objects
-            .select_for_update()
+            .select_for_update(of=("self",))
             .select_related(
                 "fulfillment",
                 "fulfillment__order",
@@ -1505,7 +1505,7 @@ class OrderFulfillmentService:
 
         order = (
             Order.objects
-            .select_for_update()
+            .select_for_update(of=("self",))
             .get(pk=fulfillment.order_id)
         )
 

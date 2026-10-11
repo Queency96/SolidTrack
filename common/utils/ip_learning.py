@@ -108,7 +108,7 @@ def record_state_selection(user, ip, state_code):
 
         mapping, _ = (
             IPStateMapping.objects
-            .select_for_update()
+            .select_for_update(of=("self",))
             .get_or_create(
                 ip=ip,
                 defaults={

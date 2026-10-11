@@ -1,5 +1,7 @@
 from decimal import Decimal
+
 from deliveries.distance_service import DistanceService
+
 from .eligibility import RiderEligibilityService
 from .match import RiderMatch
 
@@ -35,6 +37,20 @@ class RiderMatcher:
         context,
         radius_km=None,
     ):
+        """
+        Return RiderMatch objects ordered by distance
+        from the delivery pickup location.
+
+        Rider eligibility is handled by
+        RiderEligibilityService.
+
+        Distance calculation is handled by
+        DistanceService.
+
+        Rider scoring is handled later by
+        RiderScorer.
+        """
+
         if radius_km is None:
             radius_km = cls.DEFAULT_RADIUS_KM
 
@@ -44,6 +60,10 @@ class RiderMatcher:
             return []
 
         delivery = context.delivery
+
+        # ------------------------------------------
+        # Get eligible riders
+        # ------------------------------------------
 
         riders = (
             RiderEligibilityService
@@ -60,39 +80,86 @@ class RiderMatcher:
 
         matches = []
 
+        # ------------------------------------------
+        # Match riders
+        # ------------------------------------------
+
         for rider in riders:
 
-            if cls._should_skip_rider(context=context, rider=rider):
+            # --------------------------------------
+            # Exclude previously attempted riders
+            # --------------------------------------
+
+            if cls._should_skip_rider(
+                context=context,
+                rider=rider,
+            ):
                 continue
 
-            location = getattr(rider, "location", None)
+            # --------------------------------------
+            # Rider location
+            # --------------------------------------
+
+            location = getattr(
+                rider,
+                "location",
+                None,
+            )
 
             if location is None:
                 continue
+
+            # --------------------------------------
+            # Calculate distance
+            # --------------------------------------
 
             distance = cls._calculate_distance(
                 delivery=delivery,
                 rider=rider,
             )
 
+            # --------------------------------------
+            # Radius filter
+            # --------------------------------------
+
             if distance > radius_km:
                 continue
 
+            # --------------------------------------
+            # Active workload
+            # --------------------------------------
+
             active_delivery_count = int(
-                getattr(rider, "active_delivery_count", 0) or 0
+                getattr(
+                    rider,
+                    "active_delivery_count",
+                    0,
+                )
+                or 0
             )
 
-            # NOTE: RiderMatch uses `distance_km`, not `distance`.
+            # --------------------------------------
+            # Create RiderMatch
+            # --------------------------------------
+
             match = RiderMatch(
                 rider=rider,
                 distance_km=distance,
                 search_radius=radius_km,
-                active_delivery_count=active_delivery_count,
+                active_delivery_count=(
+                    active_delivery_count
+                ),
             )
 
             matches.append(match)
 
-        matches.sort(key=lambda match: match.distance_km)
+        # ------------------------------------------
+        # Nearest first
+        # ------------------------------------------
+
+        matches.sort(
+            key=lambda match: match.distance_km,
+        )
 
         return matches
 
@@ -106,7 +173,14 @@ class RiderMatcher:
         context,
         rider,
     ):
-        return context.is_rider_excluded(rider)
+        """
+        Determine whether a rider should be excluded
+        from the current dispatch attempt.
+        """
+
+        return context.is_rider_excluded(
+            rider,
+        )
 
     # ==================================================
     # Calculate Distance
@@ -118,14 +192,24 @@ class RiderMatcher:
         rider,
     ):
         """
-        Calculate the distance between the rider
-        and the delivery pickup location.
+        Calculate the distance in kilometers between
+        the rider and the delivery pickup location.
 
-        Pickup coordinates come from the delivery's
-        pickup address, not from the Delivery row itself.
+        Uses DistanceService.get_distance which returns:
+
+            {
+                "distance_km": Decimal,
+                "duration_minutes": Decimal,
+            }
+
+        The method extracts the distance_km value.
         """
 
-        location = getattr(rider, "location", None)
+        location = getattr(
+            rider,
+            "location",
+            None,
+        )
 
         if location is None:
             raise ValueError(
@@ -137,15 +221,15 @@ class RiderMatcher:
 
         if not pickup:
             raise ValueError(
-                "Cannot calculate rider distance without "
-                "a pickup location on the delivery."
+                "Cannot calculate rider distance "
+                "without a delivery pickup location."
             )
 
-        distance = DistanceService.calculate_distance(
+        route = DistanceService.get_distance(
             pickup_lat=pickup["latitude"],
             pickup_lng=pickup["longitude"],
             destination_lat=location.latitude,
             destination_lng=location.longitude,
         )
 
-        return Decimal(str(distance))
+        return Decimal(str(route["distance_km"]))

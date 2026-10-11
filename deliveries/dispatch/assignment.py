@@ -224,7 +224,7 @@ class AssignmentService:
 
         assignment = (
             DeliveryAssignment.objects
-            .select_for_update()
+            .select_for_update(of=("self",))
             .select_related("delivery", "rider")
             .filter(delivery_id=delivery.pk)
             .first()
@@ -912,8 +912,6 @@ class AssignmentService:
 
         cls._set_rider_availability_if_free(assignment.rider)
 
-        cls._set_rider_availability_if_free(assignment.rider)
-
         # ========================================================
         # Create the rider earning ledger entry.
         #
@@ -1189,7 +1187,7 @@ class AssignmentService:
         try:
             return (
                 Delivery.objects
-                .select_for_update()
+                .select_for_update(of=("self",))
                 .select_related("customer", "vendor", "pickup_store")
                 .get(pk=delivery_id)
             )
@@ -1218,7 +1216,7 @@ class AssignmentService:
         try:
             return (
                 DeliveryAssignment.objects
-                .select_for_update()
+                .select_for_update(of=("self",))
                 .select_related("delivery", "rider")
                 .get(pk=assignment_id)
             )
@@ -1247,7 +1245,7 @@ class AssignmentService:
         try:
             profile = (
                 RiderProfile.objects
-                .select_for_update()
+                .select_for_update(of=("self",))
                 .select_related("user")
                 .get(user_id=rider_id)
             )
@@ -1356,8 +1354,15 @@ class AssignmentService:
         # USER VERIFIED
         # ========================================================
 
-        if not getattr(rider, "is_verified", False):
-            raise InvalidAssignmentState("Rider is not verified.")
+        # Change this line to appropriatly match the actual busniess verification later in User model. For now, we are just checking if the user has verified email and phone number.
+         
+        if not (
+            getattr(rider, "is_email_verified", False)
+            and getattr(rider, "is_phone_verified", False)
+        ):
+            raise InvalidAssignmentState(
+                "Rider account is not fully verified."
+            )
 
         # ========================================================
         # RIDER ROLE
@@ -1604,7 +1609,7 @@ class AssignmentService:
         try:
             profile = (
                 RiderProfile.objects
-                .select_for_update()
+                .select_for_update(of=("self",))
                 .get(user_id=rider_id)
             )
         except RiderProfile.DoesNotExist as exc:
@@ -1742,7 +1747,7 @@ class AssignmentService:
         # Lock the lifetime assignment (if any).
         assignment = (
             DeliveryAssignment.objects
-            .select_for_update()
+            .select_for_update(of=("self",))
             .filter(delivery_id=delivery.pk)
             .first()
         )

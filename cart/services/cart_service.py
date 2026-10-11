@@ -140,7 +140,7 @@ class CartService:
 
         cart_item = (
             CartItem.objects
-            .select_for_update()
+            .select_for_update(of=("self",))
             .filter(
                 cart=cart,
                 product=product,
@@ -221,7 +221,7 @@ class CartService:
 
         cart_item = (
             CartItem.objects
-            .select_for_update()
+            .select_for_update(of=("self",))
             .select_related(
                 "product",
                 "variant",
@@ -291,7 +291,7 @@ class CartService:
 
         cart_item = (
             CartItem.objects
-            .select_for_update()
+            .select_for_update(of=("self",))
             .select_related(
                 "product",
                 "variant",
@@ -368,7 +368,7 @@ class CartService:
 
         cart_item = (
             CartItem.objects
-            .select_for_update()
+            .select_for_update(of=("self",))
             .select_related(
                 "product",
                 "variant",
@@ -438,7 +438,7 @@ class CartService:
 
         cart_item = (
             CartItem.objects
-            .select_for_update()
+            .select_for_update(of=("self",))
             .filter(
                 pk=item_id,
                 cart=cart,
