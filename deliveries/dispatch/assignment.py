@@ -971,7 +971,13 @@ class AssignmentService:
             )
             return
 
-        gross = delivery.delivery_fee or Decimal("0.00")
+        fulfillment = getattr(delivery, "fulfillment", None)
+        
+        gross = (
+            fulfillment.delivery_fee
+            if fulfillment is not None and fulfillment.delivery_fee is not None
+            else Decimal("0.00")
+        )
 
         if gross <= Decimal("0.00"):
             # Zero-fee delivery — record a zero earning so

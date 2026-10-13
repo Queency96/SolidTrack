@@ -14,7 +14,7 @@ fire naturally.
 from decimal import Decimal
 from unittest.mock import patch
 
-from django.test import TransactionTestCase
+from django.test import TestCase
 
 from deliveries.models import (
     Delivery,
@@ -58,7 +58,7 @@ def _fake_distance(*args, **kwargs):
     }
 
 
-class FullHappyPathTest(TransactionTestCase):
+class FullHappyPathTest(TestCase):
 
     def setUp(self):
         ensure_dispatch_configuration()
@@ -198,11 +198,12 @@ class FullHappyPathTest(TransactionTestCase):
         # 4. Rider accepts
         # --------------------------------------------------
 
-        accept_result = DispatchCoordinator.respond_to_offer(
-            offer=offer,
-            action="ACCEPT",
-            rider=self.rider,
-        )
+        with self.captureOnCommitCallbacks(execute=True):
+            accept_result = DispatchCoordinator.respond_to_offer(
+                offer=offer,
+                action="ACCEPT",
+                rider=self.rider,
+            )
 
         self.assertTrue(
             accept_result.success,

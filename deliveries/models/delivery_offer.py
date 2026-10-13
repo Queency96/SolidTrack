@@ -179,13 +179,40 @@ class DeliveryOffer(TimeStampedModel):
     def clean(self):
 
         # --------------------------------------------------
-        # DELIVERY
+        # EXPIRY VALIDATORS — CREATE ONLY
+        # --------------------------------------------------
+        #
+        # expires_at must be after created_at and after
+        # offered_at when the offer is first written.
+        #
+        # On UPDATE we deliberately skip these checks so
+        # expire_stale_offers can transition an offer whose
+        # expires_at has moved into the past.
         # --------------------------------------------------
 
-        if self.delivery_id is None:
-            raise ValidationError(
-                {"delivery": "An offer must belong to a delivery."}
-            )
+        if self._state.adding:
+
+            if (
+                self.expires_at
+                and self.created_at
+                and self.expires_at <= self.created_at
+            ):
+                raise ValidationError({
+                    "expires_at": (
+                        "Offer expiry must be after the offer time."
+                    ),
+                })
+
+            if (
+                self.expires_at is not None
+                and self.offered_at is not None
+                and self.expires_at <= self.offered_at
+            ):
+                raise ValidationError({
+                    "expires_at": (
+                        "Offer expiry must be after the offered time."
+                    ),
+                })
 
         # --------------------------------------------------
         # RIDER
@@ -194,27 +221,6 @@ class DeliveryOffer(TimeStampedModel):
         if self.rider_id is None:
             raise ValidationError(
                 {"rider": "An offer must have a rider."}
-            )
-
-        # --------------------------------------------------
-        # EXPIRY MUST BE AFTER OFFER TIME
-        # --------------------------------------------------
-        #
-        # offered_at uses auto_now_add=True, so on first save it is
-        # not yet populated when clean() runs. Guard on presence.
-        # --------------------------------------------------
-
-        if (
-            self.expires_at is not None
-            and self.offered_at is not None
-            and self.expires_at <= self.offered_at
-        ):
-            raise ValidationError(
-                {
-                    "expires_at": (
-                        "Offer expiry must be after the offer time."
-                    )
-                }
             )
 
     # ==================================================

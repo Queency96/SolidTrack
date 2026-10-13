@@ -6,7 +6,7 @@ from datetime import timedelta
 from decimal import Decimal
 from unittest.mock import patch
 
-from django.test import TransactionTestCase
+from django.test import TestCase
 from django.utils import timezone
 
 from deliveries.models import (
@@ -46,7 +46,7 @@ def _fake_distance(*args, **kwargs):
     }
 
 
-class OfferExpiryRedispatchTest(TransactionTestCase):
+class OfferExpiryRedispatchTest(TestCase):
 
     def setUp(self):
 
@@ -82,11 +82,8 @@ class OfferExpiryRedispatchTest(TransactionTestCase):
     def _advance_to_ready_for_dispatch(self, *, fulfillment):
         """
         Run the packing pipeline so the fulfillment reaches
-        READY_FOR_DISPATCH and the dispatch on_commit chain fires.
-
-        Wrap this call inside captureOnCommitCallbacks so that
-        DispatchCoordinator._dispatch_after_commit actually runs
-        before the test continues.
+        READY_FOR_DISPATCH. The dispatch on_commit callback
+        fires when captureOnCommitCallbacks(execute=True) exits.
         """
 
         OrderFulfillmentService.start_processing(
@@ -157,11 +154,9 @@ class OfferExpiryRedispatchTest(TransactionTestCase):
         # --------------------------------------------------
         # 2. Vendor packing
         #
-        # Wrap in captureOnCommitCallbacks(execute=True) so the
-        # DispatchCoordinator._dispatch_after_commit callback —
-        # registered inside mark_package_ready — actually runs.
-        # Without this, the offer is never created before the
-        # assertion below.
+        # captureOnCommitCallbacks(execute=True) runs the
+        # dispatch callback inline, so the offer exists
+        # immediately after this block exits.
         # --------------------------------------------------
 
         with self.captureOnCommitCallbacks(execute=True):
@@ -192,22 +187,17 @@ class OfferExpiryRedispatchTest(TransactionTestCase):
         # 4. Force expiry
         # --------------------------------------------------
 
-        offer.expires_at = (
-            timezone.now() - timedelta(minutes=5)
+        DeliveryOffer.objects.filter(pk=offer.pk).update(
+            expires_at=timezone.now() - timedelta(minutes=5),
+            updated_at=timezone.now(),
         )
-        offer.save(
-            update_fields=[
-                "expires_at",
-                "updated_at",
-            ],
-        )
+        offer.refresh_from_db()
 
         # --------------------------------------------------
         # 5. Run the expiry task
         #
-        # Wrapped in captureOnCommitCallbacks(execute=True)
-        # because expire_stale_offers → _redispatch_after_offer
-        # also registers on_commit callbacks for the new offer.
+        # Wrapped so the redispatch callback fires before
+        # the test continues.
         # --------------------------------------------------
 
         with self.captureOnCommitCallbacks(execute=True):

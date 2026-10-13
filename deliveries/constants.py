@@ -1,6 +1,6 @@
 class DeliveryOfferAction:
-    ACCEPT = "accept"
-    REJECT = "reject"
+    ACCEPT = "ACCEPT"
+    REJECT = "REJECT"
 
     CHOICES = (
         (ACCEPT, "Accept"),
