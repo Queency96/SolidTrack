@@ -45,9 +45,9 @@ urlpatterns = [
     # All vendor-owned API routes are mounted under
     # "vendors/" via the package at vendors/urls/__init__.py.
     #
-    # Public product catalogue: /api/vendors/public/products/
-    # Vendor product CRUD:      /api/vendors/products/
-    # Vendor fulfillments:      /api/vendors/fulfillments/
+    # Public product catalogue: /vendors/public/products/
+    # Vendor product CRUD:      /vendors/products/
+    # Vendor fulfillments:      /vendors/fulfillments/
     #
     path("vendors/", include("vendors.urls")),
 
@@ -64,11 +64,11 @@ urlpatterns = [
     # Dispatch (offers, assignments, dispatch triggers)
     # ============================================================
     #
-    # Offers:              /api/dispatch/offers/
-    # Rider offer response: /api/dispatch/offers/<uuid>/respond/
-    # Assignments:         /api/dispatch/assignments/
-    # Assignment progress: /api/dispatch/assignments/<uuid>/<action>/
-    # Admin dispatch:      /api/dispatch/deliveries/<uuid>/dispatch/
+    # Offers:              /dispatch/offers/
+    # Rider offer response: /dispatch/offers/<uuid>/respond/
+    # Assignments:         /dispatch/assignments/
+    # Assignment progress: /dispatch/assignments/<uuid>/<action>/
+    # Admin dispatch:      /dispatch/deliveries/<uuid>/dispatch/
     #
     path(
         "dispatch/",
