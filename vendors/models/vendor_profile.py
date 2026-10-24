@@ -116,7 +116,7 @@ class VendorProfile(TimeStampedModel):
                 raise ValidationError(
                     {"approved_at": "Approved vendors require an approval timestamp."}
                 )
-            if self.approved_by_id is None:
+            if self.approved_by_id is None: # type: ignore
                 raise ValidationError(
                     {"approved_by": "Approved vendors require an approver."}
                 )
