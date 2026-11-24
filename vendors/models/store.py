@@ -1,16 +1,9 @@
 from decimal import Decimal
 import uuid
 from django.core.exceptions import ValidationError
-from django.core.validators import (
-    MaxValueValidator,
-    MinValueValidator,
-)
+from django.core.validators import MaxValueValidator, MinValueValidator
 from django.db import models
-from common.constant import (
-    NIGERIA_STATE_CHOICES,
-    VALID_STATE_CODES,
-    normalize_state,
-)
+from common.constant import NIGERIA_STATE_CHOICES, VALID_STATE_CODES, normalize_state
 
 
 class VendorStore(models.Model):
