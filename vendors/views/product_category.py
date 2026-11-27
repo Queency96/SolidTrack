@@ -36,7 +36,7 @@ def get_category_queryset():
     """
 
     children_queryset = ProductCategory.objects.filter(
-        parent_id=OuterRef("pk"),
+        parent_id=OuterRef("pk"), # type: ignore
     )
 
     return (
@@ -80,7 +80,7 @@ def get_public_category_queryset():
     """
 
     children_queryset = ProductCategory.objects.filter(
-        parent_id=OuterRef("pk"),
+        parent_id=OuterRef("pk"), # type: ignore
         is_active=True,
     )
 
@@ -243,7 +243,7 @@ class CategoryOptionsView(APIView):
 
         category_options = (
             CategoryOption.objects
-            .filter(category_id=category.pk, is_active=True)
+            .filter(category_id=category.pk, is_active=True) # type: ignore
             .only("id", "name", "slug", "sort_order")
             .order_by("sort_order", "name")
         )

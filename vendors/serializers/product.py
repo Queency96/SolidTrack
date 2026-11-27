@@ -5,26 +5,12 @@ from drf_spectacular.utils import extend_schema_field
 
 from rest_framework import serializers
 
-from vendors.models import (
-    Product,
-    ProductImage,
-    ProductCategory,
-    CategoryOption,
-    ProductOption,
-    ProductOptionValue,
-    ProductVariant,
-    ProductVariantImage,
-    ProductVariantOptionValue,
-    VendorStore,
-    VendorProfile,
-)
+from vendors.models import Product, ProductImage, ProductCategory, CategoryOption, ProductOption, ProductOptionValue, ProductVariant, ProductVariantImage, ProductVariantOptionValue, VendorStore, VendorProfile
 
 # Canonical serializer definitions live in their dedicated module.
 # Importing them here prevents two classes with the same name from
 # silently shadowing each other.
-from .product_variant_option_value import (
-    ProductVariantOptionValueNestedSerializer,
-)
+from .product_variant_option_value import ProductVariantOptionValueNestedSerializer 
 
 
 # ============================================================
@@ -341,6 +327,12 @@ class ProductVariantInputSerializer(serializers.Serializer):
         default=True,
     )
 
+    low_stock_threshold = serializers.IntegerField(
+        min_value=0,
+        required=False,
+        allow_null=True,
+    )
+
     weight = serializers.DecimalField(
         max_digits=10,
         decimal_places=3,
@@ -475,7 +467,7 @@ class ProductCreateSerializer(serializers.ModelSerializer):
     )
 
     class Meta:
-        model = Product
+        model = Product # type: ignore
 
         fields = (
             "id",
@@ -495,6 +487,7 @@ class ProductCreateSerializer(serializers.ModelSerializer):
             "is_perishable",
             "is_featured",
             "sort_order",
+            "low_stock_threshold",
             "images",
             "options",
             "variants",
@@ -528,7 +521,7 @@ class ProductCreateSerializer(serializers.ModelSerializer):
 
         vendor = getattr(user, "vendor_profile", None)
         if vendor is None:
-            vendor = VendorProfile.objects.filter(user=user).first()
+            vendor = VendorProfile.objects.filter(user=user).first() # type: ignore
 
         if vendor is None:
             raise serializers.ValidationError(
@@ -583,7 +576,7 @@ class ProductCreateSerializer(serializers.ModelSerializer):
     def _validate_options(self, category, options):
         category_options = {
             str(option.id): option
-            for option in CategoryOption.objects.filter(
+            for option in CategoryOption.objects.filter( # type: ignore
                 category_id=category.id,
                 is_active=True,
             )
@@ -753,9 +746,9 @@ class ProductCreateSerializer(serializers.ModelSerializer):
 
         sku = (attrs.get("sku") or "").strip()
 
-        if sku and Product.objects.filter(
+        if sku and Product.objects.filter( # type: ignore
             vendor_id=vendor.id,
-            sku=sku,
+            sku=sku, # type: ignore
         ).exists():
             raise serializers.ValidationError({
                 "sku": (
@@ -797,16 +790,16 @@ class ProductCreateSerializer(serializers.ModelSerializer):
         base_slug = slugify(name) or "product"
         slug = base_slug
 
-        if not Product.objects.filter(
+        if not Product.objects.filter( # type: ignore
             vendor_id=vendor.id,
-            slug=slug,
+            slug=slug, # type: ignore
         ).exists():
             return slug
 
         counter = 2
-        while Product.objects.filter(
+        while Product.objects.filter( # type: ignore
             vendor_id=vendor.id,
-            slug=f"{base_slug}-{counter}",
+            slug=f"{base_slug}-{counter}", # type: ignore
         ).exists():
             counter += 1
 
@@ -825,7 +818,7 @@ class ProductCreateSerializer(serializers.ModelSerializer):
             name=validated_data["name"],
         )
 
-        product = Product.objects.create(**validated_data)
+        product = Product.objects.create(**validated_data) # type: ignore
 
         # --------------------------------------------------
         # Product images
@@ -833,13 +826,13 @@ class ProductCreateSerializer(serializers.ModelSerializer):
 
         if images_data:
             image_instances = [
-                ProductImage(product=product, **image_data)
+                ProductImage(product=product, **image_data) # type: ignore
                 for image_data in images_data
             ]
             # Bulk-create bypasses model save(); run clean() first.
             for image in image_instances:
                 image.clean()
-            ProductImage.objects.bulk_create(image_instances)
+            ProductImage.objects.bulk_create(image_instances) # type: ignore
 
         # --------------------------------------------------
         # Product options
@@ -850,7 +843,7 @@ class ProductCreateSerializer(serializers.ModelSerializer):
         for option_data in options_data:
             category_option = option_data["category_option"]
             product_options.append(
-                ProductOption(
+                ProductOption( # type: ignore
                     product=product,
                     name=category_option.name,
                     slug=category_option.slug,
@@ -862,15 +855,15 @@ class ProductCreateSerializer(serializers.ModelSerializer):
         if product_options:
             for product_option in product_options:
                 product_option.clean()
-            ProductOption.objects.bulk_create(product_options)
+            ProductOption.objects.bulk_create(product_options) # type: ignore
 
         # --------------------------------------------------
         # Refresh product options
         # --------------------------------------------------
 
         created_product_options = list(
-            ProductOption.objects
-            .filter(product_id=product.id)
+            ProductOption.objects # type: ignore
+            .filter(product_id=product.id) # type: ignore
             .order_by("sort_order", "id")
         )
 
@@ -886,7 +879,7 @@ class ProductCreateSerializer(serializers.ModelSerializer):
         ):
             for index, value_name in enumerate(option_data["values"]):
                 product_values.append(
-                    ProductOptionValue(
+                    ProductOptionValue( # type: ignore
                         option=product_option,
                         name=value_name,
                         slug=slugify(value_name),
@@ -898,15 +891,15 @@ class ProductCreateSerializer(serializers.ModelSerializer):
         if product_values:
             for product_value in product_values:
                 product_value.clean()
-            ProductOptionValue.objects.bulk_create(product_values)
+            ProductOptionValue.objects.bulk_create(product_values) # type: ignore
 
         # --------------------------------------------------
         # Refresh values
         # --------------------------------------------------
 
         refreshed_values = list(
-            ProductOptionValue.objects
-            .filter(option__product_id=product.id)
+            ProductOptionValue.objects # type: ignore
+            .filter(option__product_id=product.id) # type: ignore
             .select_related("option")
         )
 
@@ -941,7 +934,7 @@ class ProductCreateSerializer(serializers.ModelSerializer):
             images = variant_data.pop("images", [])
 
             variants_to_create.append(
-                ProductVariant(product=product, **variant_data)
+                ProductVariant(product=product, **variant_data) # type: ignore
             )
 
             variant_metadata.append((option_values, images))
@@ -949,15 +942,15 @@ class ProductCreateSerializer(serializers.ModelSerializer):
         if variants_to_create:
             for variant in variants_to_create:
                 variant.clean()
-            ProductVariant.objects.bulk_create(variants_to_create)
+            ProductVariant.objects.bulk_create(variants_to_create) # type: ignore
 
         # --------------------------------------------------
         # Refresh variants
         # --------------------------------------------------
 
         created_variants = list(
-            ProductVariant.objects
-            .filter(product_id=product.id)
+            ProductVariant.objects # type: ignore
+            .filter(product_id=product.id) # type: ignore
             .order_by("sort_order", "id")
         )
 
@@ -987,7 +980,7 @@ class ProductCreateSerializer(serializers.ModelSerializer):
                     })
 
                 through_records.append(
-                    ProductVariantOptionValue(
+                    ProductVariantOptionValue( # type: ignore
                         variant=variant,
                         option_value=product_value,
                     )
@@ -995,7 +988,7 @@ class ProductCreateSerializer(serializers.ModelSerializer):
 
             for image_data in images:
                 variant_images.append(
-                    ProductVariantImage(variant=variant, **image_data)
+                    ProductVariantImage(variant=variant, **image_data) # type: ignore
                 )
 
         # --------------------------------------------------
@@ -1005,7 +998,7 @@ class ProductCreateSerializer(serializers.ModelSerializer):
         if through_records:
             for link in through_records:
                 link.clean()
-            ProductVariantOptionValue.objects.bulk_create(through_records)
+            ProductVariantOptionValue.objects.bulk_create(through_records) # type: ignore
 
         # --------------------------------------------------
         # Save variant images
@@ -1014,7 +1007,7 @@ class ProductCreateSerializer(serializers.ModelSerializer):
         if variant_images:
             for image in variant_images:
                 image.clean()
-            ProductVariantImage.objects.bulk_create(variant_images)
+            ProductVariantImage.objects.bulk_create(variant_images) # type: ignore
 
         return product
 
@@ -1091,7 +1084,7 @@ class ProductVariantSerializer(serializers.ModelSerializer):
     )
 
     class Meta:
-        model = ProductVariant
+        model = ProductVariant # type: ignore
 
         fields = (
             "id",
@@ -1240,7 +1233,7 @@ class ProductSerializer(serializers.ModelSerializer):
     applicable_category_options = serializers.SerializerMethodField()
 
     class Meta:
-        model = Product
+        model = Product # type: ignore
 
         fields = (
             "id",
@@ -1272,6 +1265,7 @@ class ProductSerializer(serializers.ModelSerializer):
             "options",
             "variants",
             "images",
+            "low_stock_threshold",
 
             "created_at",
             "updated_at",
@@ -1301,7 +1295,7 @@ class ProductSerializer(serializers.ModelSerializer):
         )
 
         if options is None:
-            options = CategoryOption.objects.filter(
+            options = CategoryOption.objects.filter( # type: ignore
                 category_id=obj.category_id,
                 is_active=True,
             ).order_by("sort_order", "name")
@@ -1341,7 +1335,7 @@ class ProductListSerializer(serializers.ModelSerializer):
     is_available = serializers.ReadOnlyField()
 
     class Meta:
-        model = Product
+        model = Product # type: ignore
 
         fields = (
             "id",
@@ -1360,6 +1354,7 @@ class ProductListSerializer(serializers.ModelSerializer):
             "compare_at_price",
             "stock_quantity",
             "track_inventory",
+            "low_stock_threshold",
             "is_active",
             "is_published",
             "is_featured",
@@ -1392,7 +1387,7 @@ class ProductUpdateSerializer(serializers.ModelSerializer):
     """
 
     class Meta:
-        model = Product
+        model = Product # type: ignore
 
         fields = (
             "id",
@@ -1406,6 +1401,7 @@ class ProductUpdateSerializer(serializers.ModelSerializer):
             "compare_at_price",
             "stock_quantity",
             "track_inventory",
+            "low_stock_threshold",
             "is_active",
             "is_published",
             "is_featured",
@@ -1421,9 +1417,9 @@ class ProductUpdateSerializer(serializers.ModelSerializer):
             return value
 
         queryset = (
-            Product.objects
-            .filter(vendor_id=self.instance.vendor_id, sku=value)
-            .exclude(pk=self.instance.pk)
+            Product.objects # type: ignore
+            .filter(vendor_id=self.instance.vendor_id, sku=value) # type: ignore
+            .exclude(pk=self.instance.pk) # type: ignore
         )
 
         if queryset.exists():
@@ -1434,7 +1430,7 @@ class ProductUpdateSerializer(serializers.ModelSerializer):
         return value
 
     def validate_store(self, store):
-        if store.vendor_id != self.instance.vendor_id:
+        if store.vendor_id != self.instance.vendor_id: # type: ignore
             raise serializers.ValidationError(
                 "The selected store does not belong to this vendor."
             )
@@ -1455,10 +1451,10 @@ class ProductUpdateSerializer(serializers.ModelSerializer):
         return category
 
     def validate(self, attrs):
-        price = attrs.get("price", self.instance.price)
+        price = attrs.get("price", self.instance.price) # type: ignore
         compare_at_price = attrs.get(
             "compare_at_price",
-            self.instance.compare_at_price,
+            self.instance.compare_at_price, # type: ignore
         )
 
         if price is not None and price < 0:
@@ -1502,7 +1498,7 @@ class PublicProductSerializer(serializers.ModelSerializer):
     primary_image = serializers.SerializerMethodField()
 
     class Meta:
-        model = Product
+        model = Product # type: ignore
 
         fields = (
             "id",
@@ -1582,7 +1578,7 @@ class PublicProductDetailSerializer(serializers.ModelSerializer):
     variants = serializers.SerializerMethodField()
 
     class Meta:
-        model = Product
+        model = Product # type: ignore
 
         fields = (
             "id",

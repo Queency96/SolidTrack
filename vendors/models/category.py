@@ -163,9 +163,9 @@ class ProductCategory(models.Model):
     def clean(self):
 
         if (
-            self.parent_id
+            self.parent_id # type: ignore
             and self.pk
-            and self.parent_id == self.pk
+            and self.parent_id == self.pk # type: ignore
         ):
 
             raise ValidationError(
@@ -232,12 +232,12 @@ class ProductCategory(models.Model):
     @property
     def is_root(self):
 
-        return self.parent_id is None
+        return self.parent_id is None # type: ignore
 
     @property
     def is_subcategory(self):
 
-        return self.parent_id is not None
+        return self.parent_id is not None # type: ignore
 
     def get_ancestors(self):
 

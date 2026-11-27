@@ -1,4 +1,5 @@
 
+import uuid
 from datetime import timedelta
 from decimal import Decimal
 from unittest.mock import patch
@@ -47,25 +48,28 @@ class StoreManagerTestMixin:
         )
 
     def create_approved_vendor(self):
+        # VendorProfile is automatically created by the User post_save
+        # signal. Use a unique email for every vendor fixture.
+        suffix = User.objects.count() + 1
+
         owner = self.create_user(
-            "vendor@example.com",
+            f"vendor{suffix}@example.com",
             role=User.Roles.VENDOR,
         )
 
         approver = self.create_user(
-            "approver@example.com",
+            f"approver{suffix}@example.com",
             role=User.Roles.ADMIN,
             is_staff=True,
             is_superuser=True,
         )
 
-        vendor = VendorProfile.objects.create(
-            user=owner,
-            company_name="Test Vendor Company",
-            verification_status="APPROVED",
-            approved_by=approver,
-            approved_at=timezone.now(),
-        )
+        vendor = owner.vendor_profile
+        vendor.company_name = "Test Vendor Company"
+        vendor.verification_status = "APPROVED"
+        vendor.approved_by = approver
+        vendor.approved_at = timezone.now()
+        vendor.save(full_clean=True)
 
         return owner, vendor
 
@@ -112,6 +116,20 @@ class StoreManagerTestMixin:
         manager = StoreManager.objects.create(**data)
 
         return manager_user, manager
+
+    def create_pending_vendor(self, email="pendingvendor@example.com"):
+        # The User post_save signal has already created this profile.
+        owner = self.create_user(
+            email,
+            role=User.Roles.VENDOR,
+        )
+
+        vendor = owner.vendor_profile
+        vendor.company_name = "Pending Vendor"
+        vendor.verification_status = "PENDING"
+        vendor.save(full_clean=True)
+
+        return owner, vendor
 
 
 class StoreManagerServiceTests(StoreManagerTestMixin, TestCase):
@@ -180,16 +198,7 @@ class StoreManagerServiceTests(StoreManagerTestMixin, TestCase):
         )
 
     def test_unapproved_vendor_cannot_create_manager(self):
-        pending_owner = self.create_user(
-            "pendingvendor@example.com",
-            role=User.Roles.VENDOR,
-        )
-
-        pending_vendor = VendorProfile.objects.create(
-            user=pending_owner,
-            company_name="Pending Vendor",
-            verification_status="PENDING",
-        )
+        pending_owner, pending_vendor = self.create_pending_vendor()
 
         pending_store = self.create_store(
             pending_vendor,
@@ -420,15 +429,8 @@ class StoreManagerAPITests(StoreManagerTestMixin, TestCase):
         )
 
     def test_unapproved_vendor_cannot_create_manager(self):
-        pending_owner = self.create_user(
+        pending_owner, pending_vendor = self.create_pending_vendor(
             "pending@example.com",
-            role=User.Roles.VENDOR,
-        )
-
-        VendorProfile.objects.create(
-            user=pending_owner,
-            company_name="Pending Vendor",
-            verification_status="PENDING",
         )
 
         self.client.force_authenticate(pending_owner)
@@ -616,8 +618,6 @@ class StoreManagerAPITests(StoreManagerTestMixin, TestCase):
         self.assertFalse(manager_user.is_active)
 
     def test_unknown_invitation_token_returns_not_found(self):
-        import uuid
-
         url = reverse(
             "accept_store_manager_invitation",
             kwargs={"token": uuid.uuid4()},

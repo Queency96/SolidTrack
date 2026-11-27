@@ -54,7 +54,7 @@ class ProductVariantImageListCreateView(
 
         return (
             ProductVariantImage.objects
-            .filter(variant_id=variant.pk)
+            .filter(variant_id=variant.pk) # type: ignore
             .select_related("variant", "variant__product")
             .order_by("display_order", "created_at")
         )
@@ -102,7 +102,7 @@ class ProductVariantImageDetailView(
             ProductVariantImage.objects
             .filter(
                 variant_id=self.kwargs["variant_id"],
-                variant__product__vendor__user=self.request.user,
+                variant__product__vendor__user=self.request.user, # type: ignore
             )
             .select_related(
                 "variant",

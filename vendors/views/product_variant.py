@@ -1,28 +1,38 @@
+
 from django.db import transaction
+
 from rest_framework import generics
 from rest_framework.exceptions import NotFound
 from rest_framework.permissions import IsAuthenticated
 
-from vendors.models import (
-    Product,
-    ProductVariant,
+from vendors.models import Product, ProductVariant
+
+from vendors.serializers.product_variant import (
+    ProductVariantSerializer,
+    ProductVariantCreateSerializer,
+    ProductVariantUpdateSerializer,
 )
-from vendors.serializers.product import ProductVariantSerializer
 
 
 class ProductVariantListCreateView(generics.ListCreateAPIView):
+    """
+    List and create variants belonging to the authenticated
+    vendor's product.
+    """
+
     permission_classes = [IsAuthenticated]
-    serializer_class = ProductVariantSerializer
+
+    def get_serializer_class(self):
+        if self.request.method == "POST":
+            return ProductVariantCreateSerializer
+
+        return ProductVariantSerializer
 
     def get_product(self):
-        return (
-            Product.objects
-            .filter(
-                pk=self.kwargs["product_id"],
-                vendor__user=self.request.user,
-            )
-            .first()
-        )
+        return Product.objects.filter(
+            pk=self.kwargs["product_id"],
+            vendor__user=self.request.user,
+        ).first()
 
     def get_queryset(self):
         product = self.get_product()
@@ -52,20 +62,44 @@ class ProductVariantListCreateView(generics.ListCreateAPIView):
         if variant.is_default:
             ProductVariant.objects.filter(
                 product=product,
-                is_default=True,
-            ).exclude(pk=variant.pk).update(is_default=False)
+                is_default=True, # type: ignore
+            ).exclude(
+                pk=variant.pk,
+            ).update(
+                is_default=False,
+            )
 
         if not ProductVariant.objects.filter(
             product=product,
-            is_default=True,
+            is_default=True, # type: ignore
         ).exists():
             variant.is_default = True
-            variant.save(update_fields=["is_default", "updated_at"])
+            variant.save(
+                update_fields=[
+                    "is_default",
+                    "updated_at",
+                ]
+            )
 
 
-class ProductVariantDetailView(generics.RetrieveUpdateDestroyAPIView):
+class ProductVariantDetailView(
+    generics.RetrieveUpdateDestroyAPIView
+):
+    """
+    Retrieve, update and delete variants belonging to the
+    authenticated vendor's product.
+
+    Vendor create/update serializers expose the internal
+    low-stock threshold setting.
+    """
+
     permission_classes = [IsAuthenticated]
-    serializer_class = ProductVariantSerializer
+
+    def get_serializer_class(self):
+        if self.request.method in ("PUT", "PATCH"):
+            return ProductVariantUpdateSerializer
+
+        return ProductVariantSerializer
 
     def get_queryset(self):
         return (
@@ -90,20 +124,29 @@ class ProductVariantDetailView(generics.RetrieveUpdateDestroyAPIView):
             variant.is_default,
         )
 
-        serializer.save()
+        variant = serializer.save()
 
         if requested_default:
             ProductVariant.objects.filter(
                 product=variant.product,
                 is_default=True,
-            ).exclude(pk=variant.pk).update(is_default=False)
+            ).exclude(
+                pk=variant.pk,
+            ).update(
+                is_default=False,
+            )
 
         elif not ProductVariant.objects.filter(
             product=variant.product,
             is_default=True,
         ).exists():
             variant.is_default = True
-            variant.save(update_fields=["is_default", "updated_at"])
+            variant.save(
+                update_fields=[
+                    "is_default",
+                    "updated_at",
+                ]
+            )
 
     @transaction.atomic
     def perform_destroy(self, instance):
@@ -115,11 +158,16 @@ class ProductVariantDetailView(generics.RetrieveUpdateDestroyAPIView):
         if was_default:
             replacement = (
                 ProductVariant.objects
-                .filter(product=product, is_active=True)
-                .order_by("sort_order", "created_at")
+                .filter(product=product)
+                .order_by("created_at", "id")
                 .first()
             )
 
             if replacement:
                 replacement.is_default = True
-                replacement.save(update_fields=["is_default", "updated_at"])
+                replacement.save(
+                    update_fields=[
+                        "is_default",
+                        "updated_at",
+                    ]
+                )

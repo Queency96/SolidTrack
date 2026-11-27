@@ -1,17 +1,7 @@
 from rest_framework import serializers
-
-from vendors.models import (
-    ProductVariant,
-    ProductVariantImage,
-)
-
-from vendors.serializers.product import (
-    ProductVariantImageSerializer,
-)
-
-from .product_variant_option_value import (
-    ProductVariantOptionValueSerializer,
-)
+from vendors.models import ProductVariant, ProductVariantImage
+from vendors.serializers.product import ProductVariantImageSerializer
+from .product_variant_option_value import ProductVariantOptionValueSerializer
 
 
 # ============================================================
@@ -120,6 +110,27 @@ class ProductVariantValidationMixin:
                 }
             )
 
+        # ----------------------------------------------------
+        # Low-stock threshold
+        # ----------------------------------------------------
+
+        low_stock_threshold = attrs.get(
+            "low_stock_threshold",
+            getattr(instance, "low_stock_threshold", None),
+        )
+
+        if (
+            low_stock_threshold is not None
+            and low_stock_threshold < 0
+        ):
+            raise serializers.ValidationError(
+                {
+                    "low_stock_threshold": (
+                        "Low-stock threshold cannot be negative."
+                    )
+                }
+            )
+
         return attrs
 
 
@@ -199,84 +210,55 @@ class ProductVariantSerializer(
     # ========================================================
 
     class Meta:
-        model = ProductVariant
+        model = ProductVariant  # type: ignore
 
         fields = [
-            # ------------------------------------------------
             # Identity
-            # ------------------------------------------------
-
             "id",
             "product",
             "name",
             "sku",
 
-            # ------------------------------------------------
             # Options
-            # ------------------------------------------------
-
             "selected_option_values",
             "option_summary",
             "option_value_count",
             "option_count",
             "has_options",
 
-            # ------------------------------------------------
             # Images
-            # ------------------------------------------------
-
             "images",
             "primary_image",
 
-            # ------------------------------------------------
             # Pricing
-            # ------------------------------------------------
-
             "price",
             "compare_at_price",
             "effective_price",
             "effective_compare_at_price",
 
-            # ------------------------------------------------
             # Inventory
-            # ------------------------------------------------
-
             "stock_quantity",
             "track_inventory",
+            "low_stock_threshold",
             "is_in_stock",
 
-            # ------------------------------------------------
             # Physical
-            # ------------------------------------------------
-
             "weight",
 
-            # ------------------------------------------------
             # Status
-            # ------------------------------------------------
-
             "is_active",
             "is_default",
             "is_available",
             "can_be_purchased",
 
-            # ------------------------------------------------
             # Ordering
-            # ------------------------------------------------
-
             "sort_order",
 
-            # ------------------------------------------------
             # Pickup
-            # ------------------------------------------------
-
             "pickup_store_id",
             "pickup_location",
 
-            # ------------------------------------------------
             # Timestamps
-            # ------------------------------------------------
-
             "created_at",
             "updated_at",
         ]
@@ -302,6 +284,7 @@ class ProductVariantSerializer(
             "effective_compare_at_price",
 
             # Inventory
+            "low_stock_threshold",
             "is_in_stock",
 
             # Purchase
@@ -462,58 +445,35 @@ class ProductVariantCreateSerializer(
         model = ProductVariant
 
         fields = [
-            # ------------------------------------------------
             # Identity
-            # ------------------------------------------------
-
             "id",
             "product",
             "name",
             "sku",
 
-            # ------------------------------------------------
             # Pricing
-            # ------------------------------------------------
-
             "price",
             "compare_at_price",
 
-            # ------------------------------------------------
             # Inventory
-            # ------------------------------------------------
-
             "stock_quantity",
             "track_inventory",
+            "low_stock_threshold",
 
-            # ------------------------------------------------
             # Physical
-            # ------------------------------------------------
-
             "weight",
 
-            # ------------------------------------------------
             # Status
-            # ------------------------------------------------
-
             "is_active",
             "is_default",
 
-            # ------------------------------------------------
             # Ordering
-            # ------------------------------------------------
-
             "sort_order",
 
-            # ------------------------------------------------
             # Availability
-            # ------------------------------------------------
-
             "is_available",
 
-            # ------------------------------------------------
             # Timestamps
-            # ------------------------------------------------
-
             "created_at",
             "updated_at",
         ]
@@ -553,58 +513,35 @@ class ProductVariantUpdateSerializer(
         model = ProductVariant
 
         fields = [
-            # ------------------------------------------------
             # Identity
-            # ------------------------------------------------
-
             "id",
             "product",
             "name",
             "sku",
 
-            # ------------------------------------------------
             # Pricing
-            # ------------------------------------------------
-
             "price",
             "compare_at_price",
 
-            # ------------------------------------------------
             # Inventory
-            # ------------------------------------------------
-
             "stock_quantity",
             "track_inventory",
+            "low_stock_threshold",
 
-            # ------------------------------------------------
             # Physical
-            # ------------------------------------------------
-
             "weight",
 
-            # ------------------------------------------------
             # Status
-            # ------------------------------------------------
-
             "is_active",
             "is_default",
 
-            # ------------------------------------------------
             # Ordering
-            # ------------------------------------------------
-
             "sort_order",
 
-            # ------------------------------------------------
             # Availability
-            # ------------------------------------------------
-
             "is_available",
 
-            # ------------------------------------------------
             # Timestamps
-            # ------------------------------------------------
-
             "created_at",
             "updated_at",
         ]

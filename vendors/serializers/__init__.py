@@ -34,12 +34,12 @@ __all__ = [
     "ProductVariantImageSerializer",
     "ProductVariantOptionValueSerializer",
     'ProductListSerializer',
-    'ProductDetailSerializer',
-    'ProductDetailVariantSerializer',
-    'ProductDetailsSerializer',
+    'ProductDetailSerializer', # type: ignore
+    'ProductDetailVariantSerializer',  # type: ignore
+    'ProductDetailsSerializer', # type: ignore
     'ProductVariantUpdateSerializer',
     'ProductVariantCreateSerializer',
-    'CategoryOptionSerializer',
+    'CategoryOptionSerializer', # type: ignore
     'ProductImageCreateSerializer',
     'ProductVariantImageCreateSerializer',
     'ProductOptionInputSerializer',

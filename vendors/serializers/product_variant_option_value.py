@@ -1,14 +1,9 @@
 from drf_spectacular.utils import extend_schema_field
 from rest_framework import serializers
 
-from vendors.models import (
-    ProductOptionValue,
-    ProductVariant,
-)
+from vendors.models import ProductOptionValue, ProductVariant
 
-from ..models.product_variant_option_value import (
-    ProductVariantOptionValue,
-)
+from ..models.product_variant_option_value import ProductVariantOptionValue
 
 
 # ============================================================
@@ -71,7 +66,7 @@ class ProductVariantOptionValueSerializer(
     option_value_id = serializers.PrimaryKeyRelatedField(
         source="option_value",
         queryset=(
-            ProductOptionValue.objects
+            ProductOptionValue.objects # type: ignore
             .select_related(
                 "option",
                 "option__product",
@@ -175,7 +170,7 @@ class ProductVariantOptionValueSerializer(
                 {"variant": "Variant context is required."}
             )
 
-        if not isinstance(variant, ProductVariant):
+        if not isinstance(variant, ProductVariant): # type: ignore
             raise serializers.ValidationError(
                 {"variant": "Invalid variant context."}
             )
@@ -209,7 +204,7 @@ class ProductVariantOptionValueSerializer(
         # Product ownership
         # ----------------------------------------------------
 
-        if option.product_id != variant.product_id:
+        if option.product_id != variant.product_id: # type: ignore
             raise serializers.ValidationError(
                 {
                     "option_value_id": (
@@ -250,7 +245,7 @@ class ProductVariantOptionValueSerializer(
             ProductVariantOptionValue.objects
             .filter(
                 variant_id=variant.pk,
-                option_value__option_id=option.pk,
+                option_value__option_id=option.pk, # type: ignore
             )
         )
 

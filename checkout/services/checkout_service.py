@@ -536,7 +536,7 @@ class CheckoutService:
                         "exists."
                     )
 
-                if variant.product_id != product.id:
+                if variant.product_id != product.id: # type: ignore
 
                     raise ValueError(
                         "The selected variant does not "
@@ -631,7 +631,7 @@ class CheckoutService:
                     "to accept pickups."
                 )
 
-            if product.vendor_id != store.vendor_id:
+            if product.vendor_id != store.vendor_id: # type: ignore
 
                 raise ValueError(
                     f"The pickup store for "
@@ -747,49 +747,49 @@ class CheckoutService:
 
             order_item = OrderItem.objects.create(
                 order=order,
-                product=product,
-                variant=variant,
-                store=store,
-                product_name=product.name,
-                product_sku=(product.sku or ""),
-                variant_name=(
+                product=product, # type: ignore
+                variant=variant, # type: ignore
+                store=store, # type: ignore
+                product_name=product.name, # type: ignore
+                product_sku=(product.sku or ""), # type: ignore
+                variant_name=( # type: ignore
                     variant.name
                     if variant is not None
                     else ""
                 ),
-                variant_sku=(
+                variant_sku=( # type: ignore
                     variant.sku
                     if variant is not None
                     else ""
                 ),
-                option_summary=(
+                option_summary=( # type: ignore
                     variant.option_summary
                     if variant is not None
                     else ""
                 ),
-                is_perishable=bool(product.is_perishable),
-                store_name=store.name,
-                store_address_line_1=(
+                is_perishable=bool(product.is_perishable), # type: ignore
+                store_name=store.name, # type: ignore
+                store_address_line_1=( # type: ignore
                     store.address_line_1
                 ),
-                store_address_line_2=(
+                store_address_line_2=( # type: ignore
                     store.address_line_2 or ""
                 ),
-                store_city=store.city,
-                store_state=store.state,
-                store_country=(
+                store_city=store.city, # type: ignore
+                store_state=store.state, # type: ignore
+                store_country=( # type: ignore
                     store.country or "Nigeria"
                 ),
-                store_postal_code=(
+                store_postal_code=( # type: ignore
                     store.postal_code or ""
                 ),
-                store_latitude=store.latitude,
-                store_longitude=store.longitude,
-                unit_price=unit_price,
-                quantity=quantity,
-                subtotal=subtotal,
-                unit_weight=unit_weight,
-                currency="NGN",
+                store_latitude=store.latitude, # type: ignore
+                store_longitude=store.longitude, # type: ignore
+                unit_price=unit_price, # type: ignore
+                quantity=quantity, # type: ignore
+                subtotal=subtotal, # type: ignore
+                unit_weight=unit_weight, # type: ignore
+                currency="NGN", # type: ignore
             )
 
             order_items.append(order_item)

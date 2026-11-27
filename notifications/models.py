@@ -11,6 +11,7 @@ class Notification(TimeStampedModel):
         SYSTEM = "SYSTEM", "System"
         PROMOTION = "PROMOTION", "Promotion"
         DELIVERY_OFFER = "DELIVERY_OFFER", "Delivery Offer"
+        LOW_STOCK = "LOW_STOCK", "Low Stock"
 
     id = models.UUIDField(
         primary_key=True,

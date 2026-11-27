@@ -56,7 +56,7 @@ class ProductVariantImage(models.Model):
 
     def clean(self):
 
-        if self.variant_id is None:
+        if self.variant_id is None: # type: ignore
             raise ValidationError(
                 {"variant": "A variant image must belong to a product variant."}
             )
@@ -99,7 +99,7 @@ class ProductVariantImage(models.Model):
 
     @property
     def product_id(self):
-        return self.variant.product_id
+        return self.variant.product_id # type: ignore
 
     @property
     def pickup_store(self):

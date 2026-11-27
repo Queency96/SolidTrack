@@ -44,12 +44,12 @@ class ProductOptionService:
             Number of newly created ProductOption records.
         """
 
-        if not product.category_id:
+        if not product.category_id: # type: ignore
             return 0
 
         category_options = list(
             CategoryOption.objects.filter(
-                category_id=product.category_id,
+                category_id=product.category_id, # type: ignore
                 is_active=True,
             ).order_by(
                 "sort_order",
@@ -63,7 +63,7 @@ class ProductOptionService:
         existing_names = {
             name.casefold()
             for name in ProductOption.objects.filter(
-                product_id=product.id,
+                product_id=product.id, # type: ignore
             ).values_list(
                 "name",
                 flat=True,
@@ -83,7 +83,7 @@ class ProductOptionService:
 
             to_create.append(
                 ProductOption(
-                    product_id=product.id,
+                    product_id=product.id, # type: ignore
                     name=normalized_name,
                     slug=category_option.slug,
                     sort_order=category_option.sort_order,
@@ -116,13 +116,13 @@ class ProductOptionService:
         the product category.
         """
 
-        if not product.category_id:
+        if not product.category_id: # type: ignore
             return CategoryOption.objects.none()
 
         return (
             CategoryOption.objects
             .filter(
-                category_id=product.category_id,
+                category_id=product.category_id, # type: ignore
                 is_active=True,
             )
             .order_by(
@@ -209,7 +209,7 @@ class ProductOptionService:
         """
 
         queryset = ProductOption.objects.filter(
-            product_id=product.id,
+            product_id=product.id, # type: ignore
         )
 
         if active_only:
@@ -275,7 +275,7 @@ class ProductOptionService:
             ProductOption.objects
             .filter(
                 product_id=product.id,
-                name__iexact=name.strip(),
+                name__iexact=name.strip(), # type: ignore
             )
             .first()
         )
@@ -309,7 +309,7 @@ class ProductOptionService:
             ProductOption.objects
             .filter(
                 product_id=product.id,
-                name__iexact=normalized_name,
+                name__iexact=normalized_name, # type: ignore
             )
             .first()
         )
@@ -325,10 +325,10 @@ class ProductOptionService:
 
         return ProductOption.objects.create(
             product_id=product.id,
-            name=normalized_name,
-            slug=option_slug,
-            sort_order=sort_order,
-            is_active=is_active,
+            name=normalized_name, # type: ignore
+            slug=option_slug, # type: ignore
+            sort_order=sort_order, # type: ignore
+            is_active=is_active, # type: ignore
         )
 
     # ============================================================
@@ -354,7 +354,7 @@ class ProductOptionService:
         existing = (
             ProductOptionValue.objects
             .filter(
-                option_id=product_option.id,
+                option_id=product_option.id, # type: ignore
                 name__iexact=normalized_name,
             )
             .first()
@@ -370,7 +370,7 @@ class ProductOptionService:
         )
 
         return ProductOptionValue.objects.create(
-            option_id=product_option.id,
+            option_id=product_option.id, # type: ignore
             name=normalized_name,
             slug=value_slug,
             sort_order=sort_order,

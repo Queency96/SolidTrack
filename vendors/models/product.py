@@ -1,12 +1,7 @@
 from decimal import Decimal
-
 import uuid
-
 from django.core.exceptions import ValidationError
-from django.core.validators import (
-    MaxValueValidator,
-    MinValueValidator,
-)
+from django.core.validators import MaxValueValidator, MinValueValidator
 from django.db import models
 
 
@@ -23,6 +18,8 @@ class Product(models.Model):
     physical pickup location used by the delivery
     system.
     """
+
+    DEFAULT_LOW_STOCK_THRESHOLD = 5
 
     id = models.UUIDField(
         primary_key=True,
@@ -125,15 +122,21 @@ class Product(models.Model):
         default=True,
     )
 
+    low_stock_threshold = models.PositiveIntegerField(
+        null=True,
+        blank=True,
+        validators=[
+            MinValueValidator(0),
+        ],
+        help_text=(
+            "Optional low-stock alert threshold. "
+            "When empty, the default threshold of "
+            "5 units is used."
+        ),
+    )
+
     # ==================================================
     # Refund policy
-    # ==================================================
-    #
-    # Perishable products (food, fresh produce, etc.) are
-    # excluded from refunds when a vendor cannot fulfill an
-    # order. The flag is snapshotted onto OrderItem at
-    # checkout so later edits to this field do not affect
-    # historical orders.
     # ==================================================
 
     is_perishable = models.BooleanField(
@@ -277,16 +280,12 @@ class Product(models.Model):
         Validate product configuration.
         """
 
-        # ----------------------------------------------
-        # Store ownership
-        # ----------------------------------------------
-
         if (
-            self.vendor_id
-            and self.store_id
+            self.vendor_id # type: ignore
+            and self.store_id # type: ignore
         ):
 
-            if self.store.vendor_id != self.vendor_id:
+            if self.store.vendor_id != self.vendor_id: # type: ignore
 
                 raise ValidationError(
                     {
@@ -297,13 +296,9 @@ class Product(models.Model):
                     }
                 )
 
-        # ----------------------------------------------
-        # Category ownership
-        # ----------------------------------------------
-
         if (
-            self.vendor_id
-            and self.category_id
+            self.vendor_id # type: ignore
+            and self.category_id # type: ignore
         ):
 
             category_vendor_id = getattr(
@@ -312,12 +307,10 @@ class Product(models.Model):
                 None,
             )
 
-            # A category with no vendor is treated as
-            # a global category.
             if (
                 category_vendor_id is not None
                 and category_vendor_id
-                != self.vendor_id
+                != self.vendor_id # type: ignore
             ):
 
                 raise ValidationError(
@@ -329,10 +322,6 @@ class Product(models.Model):
                         )
                     }
                 )
-
-        # ----------------------------------------------
-        # Compare-at price
-        # ----------------------------------------------
 
         if (
             self.compare_at_price is not None
@@ -370,11 +359,6 @@ class Product(models.Model):
 
     @property
     def pickup_store(self):
-        """
-        The physical store where this product is
-        collected by the rider.
-        """
-
         return self.store
 
     # ==================================================
@@ -383,12 +367,6 @@ class Product(models.Model):
 
     @property
     def pickup_location(self):
-        """
-        Return the product's pickup coordinates.
-
-        Dispatch can use this without needing to know
-        anything about the Product model's internals.
-        """
 
         if self.store is None:
             return None
@@ -401,25 +379,43 @@ class Product(models.Model):
 
     @property
     def is_in_stock(self):
-        """
-        Determine whether the product is currently
-        available for purchase.
-        """
 
         if not self.track_inventory:
             return True
 
         return self.stock_quantity > 0
 
+    @property
+    def effective_low_stock_threshold(self):
+        """
+        Return the configured threshold or the default.
+        """
+
+        if self.low_stock_threshold is not None:
+            return self.low_stock_threshold
+
+        return self.DEFAULT_LOW_STOCK_THRESHOLD
+
+    @property
+    def is_low_stock(self):
+        """
+        Determine whether tracked product inventory
+        has reached its low-stock threshold.
+        """
+
+        if not self.track_inventory:
+            return False
+
+        return (
+            self.stock_quantity
+            <= self.effective_low_stock_threshold
+        )
+
     # ==================================================
     # Availability
     # ==================================================
 
     def availability_status(self):
-        """
-        Return the product availability result and the
-        individual checks which produced it.
-        """
 
         store = getattr(
             self,
@@ -428,69 +424,39 @@ class Product(models.Model):
         )
 
         checks = {
-            "is_active": bool(
-                self.is_active
-            ),
-            "is_published": bool(
-                self.is_published
-            ),
-            "is_in_stock": bool(
-                self.is_in_stock
-            ),
+            "is_active": bool(self.is_active),
+            "is_published": bool(self.is_published),
+            "is_in_stock": bool(self.is_in_stock),
             "store_is_active": bool(
-                getattr(
-                    store,
-                    "is_active",
-                    False,
-                )
+                getattr(store, "is_active", False)
             ),
             "store_is_verified": bool(
-                getattr(
-                    store,
-                    "is_verified",
-                    False,
-                )
+                getattr(store, "is_verified", False)
             ),
             "store_accepting_orders": bool(
-                getattr(
-                    store,
-                    "accepting_orders",
-                    False,
-                )
+                getattr(store, "accepting_orders", False)
             ),
         }
 
         reasons = []
 
         if not checks["is_active"]:
-            reasons.append(
-                "Product is inactive."
-            )
+            reasons.append("Product is inactive.")
 
         if not checks["is_published"]:
-            reasons.append(
-                "Product is not published."
-            )
+            reasons.append("Product is not published.")
 
         if not checks["is_in_stock"]:
-            reasons.append(
-                "Product is out of stock."
-            )
+            reasons.append("Product is out of stock.")
 
         if not checks["store_is_active"]:
-            reasons.append(
-                "Store is inactive."
-            )
+            reasons.append("Store is inactive.")
 
         if not checks["store_is_verified"]:
-            reasons.append(
-                "Store is not verified."
-            )
+            reasons.append("Store is not verified.")
 
         if not checks["store_accepting_orders"]:
-            reasons.append(
-                "Store is not accepting orders."
-            )
+            reasons.append("Store is not accepting orders.")
 
         return {
             "is_available": not reasons,
@@ -500,11 +466,4 @@ class Product(models.Model):
 
     @property
     def is_available(self):
-        """
-        Determine whether the product can currently
-        be presented as purchasable.
-        """
-
-        return self.availability_status()[
-            "is_available"
-        ]
+        return self.availability_status()["is_available"]

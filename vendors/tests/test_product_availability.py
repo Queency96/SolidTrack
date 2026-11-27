@@ -49,14 +49,14 @@ class ProductAvailabilityTestMixin:
     def _create_vendor_and_store(cls):
         user_model = get_user_model()
 
-        vendor_user = user_model.objects.create_user(
-            email="availability.vendor@example.com",
-            password="test-password",
-            first_name="Availability",
+        vendor_user = user_model.objects.create_user( # type: ignore
+            email="availability.vendor@example.com", 
+            password="test-password", 
+            first_name="Availability", 
             last_name="Vendor",
-            phone_number="08020000001",
-            role=user_model.Roles.VENDOR,
-        )
+            phone_number="08020000001", 
+            role=user_model.Roles.VENDOR, # type: ignore
+        ) 
 
         vendor = VendorProfile.objects.get(user=vendor_user)
         vendor.company_name = "Availability Test Vendor"
@@ -103,7 +103,7 @@ class ProductAvailabilityTestMixin:
         return Product.objects.create(
             store=store,
             vendor=store.vendor,
-            category=category,
+            category=category, # type: ignore
             **defaults,
         )
 
@@ -346,8 +346,8 @@ class ProductVariantPurchasableTests(ProductAvailabilityTestMixin, TestCase):
     def test_inactive_option_value_blocks_variant_purchase(self):
         option = ProductOption.objects.create(
             product=self.product,
-            name="Size",
-            slug="size",
+            name="Size", # type: ignore
+            slug="size", # type: ignore
         )
 
         active_value = ProductOptionValue.objects.create(

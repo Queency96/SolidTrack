@@ -97,12 +97,12 @@ class ProductVariantOptionValue(models.Model):
             ProductOptionValue
         """
 
-        if not self.variant_id:
+        if not self.variant_id: # type: ignore
             raise ValidationError(
                 {"variant": "A variant option value must belong to a variant."}
             )
 
-        if not self.option_value_id:
+        if not self.option_value_id: # type: ignore
             raise ValidationError(
                 {
                     "option_value": (
@@ -112,9 +112,9 @@ class ProductVariantOptionValue(models.Model):
                 }
             )
 
-        variant_product_id = self.variant.product_id
+        variant_product_id = self.variant.product_id # type: ignore
         option = self.option_value.option
-        option_product_id = option.product_id
+        option_product_id = option.product_id # type: ignore
 
         if variant_product_id != option_product_id:
             raise ValidationError(
@@ -129,8 +129,8 @@ class ProductVariantOptionValue(models.Model):
         existing = (
             ProductVariantOptionValue.objects
             .filter(
-                variant_id=self.variant_id,
-                option_value__option_id=option.id,
+                variant_id=self.variant_id, # type: ignore
+                option_value__option_id=option.id, # type: ignore
             )
         )
 
@@ -161,13 +161,13 @@ class ProductVariantOptionValue(models.Model):
 
     @property
     def option(self):
-        if not self.option_value_id:
+        if not self.option_value_id: # type: ignore
             return None
         return self.option_value.option
 
     @property
     def product(self):
-        if not self.variant_id:
+        if not self.variant_id: # type: ignore
             return None
         return self.variant.product
 
@@ -184,7 +184,7 @@ class ProductVariantOptionValue(models.Model):
 
     @property
     def value_name(self):
-        if not self.option_value_id:
+        if not self.option_value_id: # type: ignore
             return None
         return self.option_value.name
 
@@ -202,6 +202,6 @@ class ProductVariantOptionValue(models.Model):
 
     @property
     def option_id(self):
-        if not self.option_value_id:
+        if not self.option_value_id: # type: ignore
             return None
-        return self.option_value.option_id
+        return self.option_value.option_id # type: ignore

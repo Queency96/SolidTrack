@@ -1,8 +1,7 @@
 from decimal import Decimal
-
 import uuid
-
 from django.core.exceptions import ValidationError
+from django.core.validators import MinValueValidator
 from django.db import models
 
 
@@ -16,6 +15,8 @@ class ProductVariant(models.Model):
     Variant option values are stored through
     ProductVariantOptionValue.
     """
+
+    DEFAULT_LOW_STOCK_THRESHOLD = 5
 
     id = models.UUIDField(
         primary_key=True,
@@ -86,6 +87,16 @@ class ProductVariant(models.Model):
 
     track_inventory = models.BooleanField(
         default=True,
+    )
+
+    low_stock_threshold = models.PositiveIntegerField(
+        null=True,
+        blank=True,
+        validators=[MinValueValidator(0)],
+        help_text=(
+            "Optional low-stock alert threshold. "
+            "When empty, the default threshold of 5 units is used."
+        ),
     )
 
     # ==================================================
@@ -231,7 +242,7 @@ class ProductVariant(models.Model):
 
     def clean(self):
 
-        if self.product_id is None:
+        if self.product_id is None: # type: ignore
 
             raise ValidationError(
                 {
@@ -334,6 +345,25 @@ class ProductVariant(models.Model):
     # ==================================================
     # Inventory
     # ==================================================
+
+    @property
+    def effective_low_stock_threshold(self):
+
+        if self.low_stock_threshold is not None:
+            return self.low_stock_threshold
+
+        return self.DEFAULT_LOW_STOCK_THRESHOLD
+
+    @property
+    def is_low_stock(self):
+
+        if not self.track_inventory:
+            return False
+
+        return (
+            self.stock_quantity
+            <= self.effective_low_stock_threshold
+        )
 
     @property
     def is_in_stock(self):
@@ -451,7 +481,7 @@ class ProductVariant(models.Model):
 
         return len(
             {
-                link.option_value.option_id
+                link.option_value.option_id # type: ignore
                 for link in self._option_links()
             }
         )
@@ -501,7 +531,7 @@ class ProductVariant(models.Model):
         )
 
         return any(
-            link.option_value_id == option_value_id
+            link.option_value_id == option_value_id # type: ignore
             for link in self._option_links()
         )
 
@@ -518,7 +548,7 @@ class ProductVariant(models.Model):
 
         for link in self._option_links():
 
-            if link.option_value.option_id == option_id:
+            if link.option_value.option_id == option_id:  # type: ignore
                 return link.option_value
 
         return default

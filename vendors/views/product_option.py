@@ -36,7 +36,7 @@ class VendorProductOptionListCreateView(generics.ListCreateAPIView):
             .order_by("sort_order", "name")
         )
 
-        product_id = self.request.query_params.get("product")
+        product_id = self.request.query_params.get("product") # type: ignore
 
         if product_id:
             queryset = queryset.filter(product_id=product_id)
@@ -115,12 +115,12 @@ class VendorProductOptionValueListCreateView(generics.ListCreateAPIView):
     def get_queryset(self):
         queryset = (
             ProductOptionValue.objects
-            .filter(option__product__vendor__user=self.request.user)
+            .filter(option__product__vendor__user=self.request.user) # type: ignore
             .select_related("option", "option__product", "option__product__vendor")
             .order_by("sort_order", "name")
         )
 
-        option_id = self.request.query_params.get("option")
+        option_id = self.request.query_params.get("option") # type: ignore
 
         if option_id:
             queryset = queryset.filter(option_id=option_id)
@@ -171,7 +171,7 @@ class VendorProductOptionValueDetailView(generics.RetrieveUpdateDestroyAPIView):
     def get_queryset(self):
         return (
             ProductOptionValue.objects
-            .filter(option__product__vendor__user=self.request.user)
+            .filter(option__product__vendor__user=self.request.user) # type: ignore
             .select_related("option", "option__product", "option__product__vendor")
             .order_by("sort_order", "name")
         )

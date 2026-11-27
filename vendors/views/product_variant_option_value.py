@@ -112,7 +112,7 @@ class ProductVariantOptionValueListCreateView(
                 "option_value__option",
             )
             .filter(
-                variant_id=variant.pk,
+                variant_id=variant.pk, # type: ignore
             )
             .order_by(
                 "option_value__option__sort_order",

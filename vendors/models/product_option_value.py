@@ -159,7 +159,7 @@ class ProductOptionValue(models.Model):
         # Option
         # ----------------------------------------------
 
-        if self.option_id is None:
+        if self.option_id is None: # type: ignore
 
             raise ValidationError(
                 {
@@ -240,7 +240,7 @@ class ProductOptionValue(models.Model):
         Return the parent product ID.
         """
 
-        return self.option.product_id
+        return self.option.product_id # type: ignore
 
     # ==================================================
     # Option

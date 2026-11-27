@@ -195,9 +195,9 @@ class AccountService:
         The manager sets their own password through the invitation.
         """
 
-        normalized_email = User.objects.normalize_email( # type: ignore
+        normalized_email = User.objects.normalize_email(  # type: ignore
             email
-        ).strip()  # type: ignore
+        ).strip().lower()
 
         if not normalized_email:
             raise ValidationError(
@@ -224,7 +224,7 @@ class AccountService:
                     "The vendor profile could not be found."
                 )
 
-            if locked_vendor.user_id != created_by.pk: # type: ignore
+            if locked_vendor.user_id != created_by.pk:  # type: ignore
                 raise PermissionDenied(
                     "You can only create store managers for "
                     "your own vendor account."
@@ -247,7 +247,7 @@ class AccountService:
                     .select_for_update()
                     .get(
                         pk=store.pk,
-                        vendor_id=locked_vendor.pk, # type: ignore
+                        vendor_id=locked_vendor.pk,  # type: ignore
                     )
                 )
             except VendorStore.DoesNotExist:

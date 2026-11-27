@@ -75,7 +75,7 @@ class ProductImageListCreateView(
 
         return (
             ProductImage.objects
-            .filter(product_id=product.pk)
+            .filter(product_id=product.pk) # type: ignore
             .select_related("product")
             .order_by("display_order", "created_at")
         )
