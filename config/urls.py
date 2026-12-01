@@ -14,6 +14,11 @@ urlpatterns = [
 
     path("admin/", admin.site.urls),
 
+    path(
+        "administration/",
+        include("administration.urls"),
+    ),
+
     # ============================================================
     # API Schema + Docs
     # ============================================================

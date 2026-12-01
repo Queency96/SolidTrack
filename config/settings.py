@@ -49,6 +49,7 @@ INSTALLED_APPS = [
     "order",
     "cart",
     "checkout",
+    "administration.apps.AdministrationConfig",
 ]
 
 
