@@ -1,10 +1,10 @@
+
 """
 Payment service for order settlement.
 
 Responsibilities
 ----------------
-- Generate Dedicated Virtual Accounts (DVAs) for CASH
-  orders
+- Generate Dedicated Virtual Accounts (DVAs) for CASH orders
 - Initialize card / bank-transfer payments via Paystack
 - Verify transactions as a backup for the webhook
 - Process Paystack webhooks (charge.success, etc.)
@@ -18,41 +18,40 @@ CheckoutService calls:
 which returns:
 
     {
-        "reference": "...",           # stored on
-                                      # payment.provider_reference
-        "account_number": "8xxxxxx",  # 10-digit NUBAN
+        "reference": "...",
+        "account_number": "8xxxxxx",
         "bank_name": "Paystack-Titan",
         "account_name": "Paystack-Titan / <Business> - <Customer>",
     }
 
 Idempotency
 -----------
-generate_dva is idempotent per order: if a DVA has already
-been generated for an OrderPayment, it returns the stored
-details without calling Paystack again.
-
-handle_webhook is idempotent per event: it uses the
-WalletTransaction reference pattern for wallet credits,
-and reads the OrderPayment status before mutating anything.
+generate_dva is idempotent per order.
+Webhook settlement is protected by payment row locking and
+successful-payment status checks.
 """
 
 import hashlib
 import hmac
 import json
 import logging
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
+
 from django.conf import settings
 from django.db import transaction
 from django.utils import timezone
+
 from order.models import (
     Order,
     OrderPayment,
 )
+
 from .exceptions import (
     InvalidWebhookSignature,
     PaymentProviderError,
     WebhookPayloadError,
 )
+
 from .paystack_client import PaystackClient
 
 
@@ -64,11 +63,10 @@ class PaymentService:
     Order-facing payment operations.
     """
 
-    # Prefix used for card / bank transfer references.
     TRANSACTION_REFERENCE_PREFIX = "TX-"
 
     # ==================================================
-    # DVA generation (used by CheckoutService)
+    # DVA generation
     # ==================================================
 
     @classmethod
@@ -80,17 +78,8 @@ class PaymentService:
         customer,
     ):
         """
-        Generate a Paystack Dedicated Virtual Account for
-        a CASH order and attach it to the order's pending
-        OrderPayment.
-
-        Idempotent per order: if the order's payment
-        already has a DVA (identified by a non-empty
-        provider_reference in the DVA namespace), the
-        stored details are returned.
-
-        Returns the dict described in the module
-        docstring.
+        Generate a Paystack Dedicated Virtual Account
+        for a CASH order.
         """
 
         if order is None:
@@ -98,10 +87,6 @@ class PaymentService:
 
         if customer is None:
             raise ValueError("Customer is required.")
-
-        # --------------------------------------------------
-        # Locate the pending CASH payment.
-        # --------------------------------------------------
 
         payment = (
             OrderPayment.objects
@@ -115,89 +100,64 @@ class PaymentService:
         )
 
         if payment is None:
-
             raise ValueError(
                 "Order does not have a pending payment."
             )
-
-        # --------------------------------------------------
-        # Idempotency: if a DVA already exists, return it.
-        # --------------------------------------------------
 
         existing = cls._extract_dva_details(payment)
 
         if existing:
             return existing
 
-        # --------------------------------------------------
-        # Build the Paystack request.
-        # --------------------------------------------------
-
         first_name, last_name = cls._split_name(
             customer.get_full_name()
             or customer.email
         )
 
-        # ----------------------------------------------
-        # Reference format: DVA-<payment.pk>
-        #
-        # The webhook uses this to find the
-        # OrderPayment on charge.success.
-        # ----------------------------------------------
-
         reference = f"DVA-{payment.pk}"
 
         try:
-
-            response = (
-                PaystackClient.create_dedicated_account(
-                    customer_email=customer.email,
-                    first_name=first_name,
-                    last_name=last_name,
-                    phone=getattr(
-                        customer,
-                        "phone_number",
-                        "",
-                    )
-                    or "",
-                    preferred_bank="paystack-titan",
-                    metadata={
-                        "order_id": str(order.pk),
-                        "order_number": order.order_number,
-                        "payment_id": str(payment.pk),
-                        "reference": reference,
-                    },
-                )
+            response = PaystackClient.create_dedicated_account(
+                customer_email=customer.email,
+                first_name=first_name,
+                last_name=last_name,
+                phone=getattr(
+                    customer,
+                    "phone_number",
+                    "",
+                ) or "",
+                preferred_bank="paystack-titan",
+                metadata={
+                    "order_id": str(order.pk),
+                    "order_number": order.order_number,
+                    "payment_id": str(payment.pk),
+                    "reference": reference,
+                },
             )
 
         except PaymentProviderError as exc:
-
             logger.exception(
                 "DVA generation failed for order %s: %s",
                 order.pk,
                 exc,
             )
-
             raise
 
         data = response.get("data") or {}
 
         account_number = data.get("account_number")
         bank = data.get("bank") or {}
+
         bank_name = bank.get("name") or "Paystack-Titan"
+
         account_name = data.get("account_name") or (
             f"Paystack-Titan / {customer.get_full_name()}"
         )
 
         if not account_number:
-
             raise PaymentProviderError(
                 "Paystack did not return an account number."
             )
-
-        # --------------------------------------------------
-        # Persist the DVA details on the payment.
-        # --------------------------------------------------
 
         payment.provider_reference = reference
 
@@ -243,13 +203,8 @@ class PaymentService:
         customer,
     ):
         """
-        Initialize a Paystack transaction for CARD /
-        BANK_TRANSFER orders and return the authorization
-        URL.
-
-        Idempotent per order: returns the existing
-        authorization URL if one has already been
-        generated.
+        Initialize a Paystack transaction for CARD or
+        BANK_TRANSFER orders.
         """
 
         if order is None:
@@ -270,23 +225,14 @@ class PaymentService:
         )
 
         if payment is None:
-
             raise ValueError(
                 "Order does not have a pending payment."
             )
-
-        # --------------------------------------------------
-        # Reuse existing authorization URL.
-        # --------------------------------------------------
 
         existing = cls._extract_authorization_url(payment)
 
         if existing:
             return existing
-
-        # --------------------------------------------------
-        # Reference format: TX-<payment.pk>
-        # --------------------------------------------------
 
         reference = f"{cls.TRANSACTION_REFERENCE_PREFIX}{payment.pk}"
 
@@ -313,10 +259,8 @@ class PaymentService:
         authorization_url = data.get("authorization_url")
 
         if not authorization_url:
-
             raise PaymentProviderError(
-                "Paystack did not return an "
-                "authorization URL."
+                "Paystack did not return an authorization URL."
             )
 
         payment.provider_reference = reference
@@ -349,7 +293,7 @@ class PaymentService:
         }
 
     # ==================================================
-    # Transaction verification (backup for the webhook)
+    # Transaction verification
     # ==================================================
 
     @classmethod
@@ -361,10 +305,6 @@ class PaymentService:
     ):
         """
         Verify a payment directly with Paystack.
-
-        Safe to call after a webhook (idempotent) or in
-        place of one when the client returns from
-        Paystack but the webhook has not yet fired.
         """
 
         payment = (
@@ -388,7 +328,6 @@ class PaymentService:
         reference = payment.provider_reference
 
         if not reference:
-
             raise ValueError(
                 "Payment does not have a provider reference."
             )
@@ -400,7 +339,6 @@ class PaymentService:
         data = response.get("data") or {}
 
         if data.get("status") != "success":
-
             return payment
 
         cls._settle_order_payment(
@@ -424,8 +362,8 @@ class PaymentService:
         """
         Verify and process a Paystack webhook.
 
-        Raises InvalidWebhookSignature on HMAC mismatch
-        and WebhookPayloadError on malformed payloads.
+        Invalid signatures raise InvalidWebhookSignature.
+        Structurally invalid payloads raise WebhookPayloadError.
         """
 
         cls._verify_signature(
@@ -436,37 +374,49 @@ class PaymentService:
         try:
             body = json.loads(payload)
 
-        except json.JSONDecodeError as exc:
-
+        except (json.JSONDecodeError, UnicodeDecodeError) as exc:
             raise WebhookPayloadError(
                 "Payload is not valid JSON."
             ) from exc
 
-        event_type = body.get("event")
-
-        if not event_type:
-
+        if not isinstance(body, dict):
             raise WebhookPayloadError(
-                "Missing event type."
+                "Webhook payload must be a JSON object."
             )
 
-        data = body.get("data") or {}
+        event_type = body.get("event")
+
+        if (
+            not isinstance(event_type, str)
+            or not event_type.strip()
+        ):
+            raise WebhookPayloadError(
+                "Missing or invalid event type."
+            )
+
+        event_type = event_type.strip()
 
         handler = cls._EVENT_HANDLERS.get(event_type)
 
         if handler is None:
-
             logger.info(
                 "Ignoring unhandled Paystack event: %s",
                 event_type,
             )
-
             return
 
+        data = body.get("data")
+
+        if not isinstance(data, dict):
+            raise WebhookPayloadError(
+                "Webhook event data must be a JSON object."
+            )
+
+        # Execute each supported event exactly once.
         handler(data)
 
     # ==================================================
-    # Event handlers
+    # Charge success
     # ==================================================
 
     @classmethod
@@ -474,53 +424,80 @@ class PaymentService:
     def _handle_charge_success(cls, data):
         """
         Handle charge.success for DVA and card payments.
-
-        The payment is looked up by:
-
-        1. payment.provider_reference == data.reference, or
-        2. payment.id == metadata.payment_id
         """
+
+        if not isinstance(data, dict):
+            raise WebhookPayloadError(
+                "Charge event data must be an object."
+            )
 
         reference = data.get("reference")
 
-        metadata = data.get("metadata") or {}
-
-        payment = None
-
-        if reference:
-
-            payment = (
-                OrderPayment.objects
-                .select_for_update(of=("self",))
-                .filter(provider_reference=reference)
-                .first()
+        if (
+            not isinstance(reference, str)
+            or not reference.strip()
+        ):
+            raise WebhookPayloadError(
+                "Charge event is missing its reference."
             )
 
-        if payment is None and metadata.get("payment_id"):
+        reference = reference.strip()
+
+        metadata = data.get("metadata")
+
+        if metadata is None:
+            metadata = {}
+
+        if not isinstance(metadata, dict):
+            raise WebhookPayloadError(
+                "Charge event metadata must be an object."
+            )
+
+        payment_id = metadata.get("payment_id")
+
+        payment = (
+            OrderPayment.objects
+            .select_for_update(of=("self",))
+            .filter(provider_reference=reference)
+            .first()
+        )
+
+        if payment is None and payment_id is not None:
+            if not isinstance(payment_id, (str, int)):
+                raise WebhookPayloadError(
+                    "Charge event payment ID is invalid."
+                )
+
+            if isinstance(payment_id, bool):
+                raise WebhookPayloadError(
+                    "Charge event payment ID is invalid."
+                )
 
             payment = (
                 OrderPayment.objects
                 .select_for_update(of=("self",))
-                .filter(pk=metadata["payment_id"])
+                .filter(pk=payment_id)
                 .first()
             )
 
         if payment is None:
-
             logger.warning(
                 "Paystack webhook did not match any "
                 "OrderPayment (reference=%s).",
                 reference,
             )
-
             return
 
         if payment.status == (
             OrderPayment.PaymentStatus.SUCCESSFUL
         ):
-
-            # Idempotent replay.
             return
+
+        # The reference must match the payment being settled.
+        if payment.provider_reference != reference:
+            raise WebhookPayloadError(
+                "Charge reference does not match the payment."
+            )
 
         cls._settle_order_payment(
             payment=payment,
@@ -531,6 +508,7 @@ class PaymentService:
     # Settlement
     # ==================================================
 
+
     @classmethod
     def _settle_order_payment(
         cls,
@@ -539,9 +517,67 @@ class PaymentService:
         provider_payload,
     ):
         """
-        Mark an OrderPayment SUCCESSFUL and update its
-        Order.
+        Mark an OrderPayment SUCCESSFUL and update its Order.
+
+        Settlement requires matching provider reference,
+        amount, and currency.
         """
+
+        if not isinstance(provider_payload, dict):
+            raise WebhookPayloadError(
+                "Payment provider data must be an object."
+            )
+
+        provider_reference = provider_payload.get("reference")
+
+        if (
+            not isinstance(provider_reference, str)
+            or not provider_reference.strip()
+        ):
+            raise WebhookPayloadError(
+                "Payment provider reference is missing."
+            )
+
+        if provider_reference.strip() != payment.provider_reference:
+            raise WebhookPayloadError(
+                "Payment provider reference does not match."
+            )
+
+        provider_amount = provider_payload.get("amount")
+
+        try:
+            provider_amount = int(provider_amount)
+
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise WebhookPayloadError(
+                "Payment provider amount is invalid."
+            ) from exc
+
+        expected_amount = cls._to_kobo(payment.amount)
+
+        if provider_amount != expected_amount:
+            raise WebhookPayloadError(
+                "Payment provider amount does not match the order payment."
+            )
+
+        # Paystack must explicitly confirm the payment currency.
+        provider_currency = provider_payload.get("currency")
+
+        if (
+            not isinstance(provider_currency, str)
+            or not provider_currency.strip()
+        ):
+            raise WebhookPayloadError(
+                "Payment provider currency is missing or invalid."
+            )
+
+        provider_currency = provider_currency.strip().upper()
+        expected_currency = (payment.currency or "").strip().upper()
+
+        if provider_currency != expected_currency:
+            raise WebhookPayloadError(
+                "Payment provider currency does not match the order payment."
+            )
 
         now = timezone.now()
 
@@ -553,14 +589,12 @@ class PaymentService:
         gateway_response = dict(
             payment.gateway_response or {}
         )
+
         gateway_response["settlement"] = {
             "settled_at": now.isoformat(),
-            "provider_reference": provider_payload.get(
-                "reference"
-            ),
-            "amount": str(
-                provider_payload.get("amount", "")
-            ),
+            "provider_reference": provider_reference,
+            "amount": str(provider_amount),
+            "currency": provider_currency,
             "channel": provider_payload.get("channel"),
         }
 
@@ -575,10 +609,6 @@ class PaymentService:
             ],
         )
 
-        # --------------------------------------------------
-        # Update the order.
-        # --------------------------------------------------
-
         order = (
             Order.objects
             .select_for_update(of=("self",))
@@ -586,12 +616,10 @@ class PaymentService:
         )
 
         if order.payment_status != Order.PaymentStatus.PAID:
-
             order.payment_status = Order.PaymentStatus.PAID
             order.paid_at = now
 
             if order.status == Order.Status.PENDING:
-
                 order.status = Order.Status.CONFIRMED
                 order.confirmed_at = now
 
@@ -605,6 +633,7 @@ class PaymentService:
                 ],
             )
 
+ 
     # ==================================================
     # Signature verification
     # ==================================================
@@ -616,9 +645,7 @@ class PaymentService:
         signature: str,
     ) -> None:
         """
-        Compute HMAC-SHA512 over the raw payload and
-        compare to the header value using a
-        constant-time comparison.
+        Verify the Paystack HMAC-SHA512 signature.
         """
 
         secret = getattr(
@@ -628,9 +655,18 @@ class PaymentService:
         )
 
         if not secret:
-
             raise InvalidWebhookSignature(
                 "PAYSTACK_SECRET_KEY is not configured."
+            )
+
+        if not isinstance(payload, bytes):
+            raise WebhookPayloadError(
+                "Webhook payload must be bytes."
+            )
+
+        if not isinstance(signature, str) or not signature:
+            raise InvalidWebhookSignature(
+                "Webhook signature is missing."
             )
 
         computed = hmac.new(
@@ -640,7 +676,6 @@ class PaymentService:
         ).hexdigest()
 
         if not hmac.compare_digest(computed, signature):
-
             raise InvalidWebhookSignature(
                 "Signature mismatch."
             )
@@ -651,11 +686,6 @@ class PaymentService:
 
     @staticmethod
     def _extract_dva_details(payment):
-        """
-        Return the stored DVA details for a payment, or
-        None when no DVA has been generated.
-        """
-
         gateway_response = payment.gateway_response or {}
 
         dva = gateway_response.get("dva")
@@ -675,42 +705,28 @@ class PaymentService:
             "account_name": dva.get("account_name", ""),
         }
 
-    # ==================================================
-
     @staticmethod
     def _extract_authorization_url(payment):
-        """
-        Return the stored authorization URL for a payment,
-        or None when none has been generated.
-        """
-
         gateway_response = payment.gateway_response or {}
 
-        transaction = gateway_response.get("transaction")
+        transaction_data = gateway_response.get("transaction")
 
-        if not transaction:
+        if not transaction_data:
             return None
 
-        url = transaction.get("authorization_url")
+        url = transaction_data.get("authorization_url")
 
         if not url:
             return None
 
         return {
             "authorization_url": url,
-            "access_code": transaction.get("access_code"),
-            "reference": transaction.get("reference"),
+            "access_code": transaction_data.get("access_code"),
+            "reference": transaction_data.get("reference"),
         }
-
-    # ==================================================
 
     @staticmethod
     def _split_name(full_name):
-        """
-        Split a full name into (first, last), tolerating
-        empty or single-token names.
-        """
-
         parts = (full_name or "").strip().split()
 
         if not parts:
@@ -721,14 +737,8 @@ class PaymentService:
 
         return parts[0], " ".join(parts[1:])
 
-    # ==================================================
-
     @staticmethod
     def _to_kobo(amount) -> int:
-        """
-        Convert a Decimal amount in NGN to kobo (int).
-        """
-
         return int(
             (Decimal(str(amount)) * Decimal("100"))
             .quantize(Decimal("1"))
@@ -738,9 +748,70 @@ class PaymentService:
     # Event dispatch table
     # ==================================================
 
-    # Populated below the class body to allow forward
-    # references without circular imports.
     _EVENT_HANDLERS = {}
+
+    # ==================================================
+    # Rider withdrawal transfer events
+    # ==================================================
+
+    @classmethod
+    def _handle_transfer_success(cls, data):
+        cls._handle_transfer_event(
+            data,
+            event_type="transfer.success",
+        )
+
+    @classmethod
+    def _handle_transfer_failed(cls, data):
+        cls._handle_transfer_event(
+            data,
+            event_type="transfer.failed",
+        )
+
+    @classmethod
+    def _handle_transfer_reversed(cls, data):
+        cls._handle_transfer_event(
+            data,
+            event_type="transfer.reversed",
+        )
+
+    @classmethod
+    def _handle_transfer_event(
+        cls,
+        data,
+        *,
+        event_type,
+    ):
+        """
+        Route transfer events to the rider withdrawal service.
+
+        The withdrawal service independently verifies the
+        transfer with Paystack before applying any changes.
+        """
+
+        if not isinstance(data, dict):
+            raise WebhookPayloadError(
+                "Transfer event data must be an object."
+            )
+
+        reference = data.get("reference")
+
+        if (
+            not isinstance(reference, str)
+            or not reference.strip()
+        ):
+            raise WebhookPayloadError(
+                "Transfer event is missing its reference."
+            )
+
+        from riders.withdrawal_services import (
+            RiderWithdrawalService,
+        )
+
+        RiderWithdrawalService.handle_transfer_webhook(
+            reference=reference.strip(),
+            event_type=event_type,
+        )
 
 
 # ==================================================
@@ -749,4 +820,8 @@ class PaymentService:
 
 PaymentService._EVENT_HANDLERS = {
     "charge.success": PaymentService._handle_charge_success,
+
+    "transfer.success": PaymentService._handle_transfer_success,
+    "transfer.failed": PaymentService._handle_transfer_failed,
+    "transfer.reversed": PaymentService._handle_transfer_reversed,
 }

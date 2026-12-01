@@ -1,8 +1,10 @@
+
 from django.contrib import admin
 
 from riders.models import (
     PlatformCommission,
     RiderEarning,
+    RiderEmergencyAlert,
 )
 
 
@@ -10,7 +12,7 @@ from riders.models import (
 # Rider Earning
 # ==================================================
 
-@admin.register(RiderEarning)
+@admin.register(RiderEarning)  # type: ignore
 class RiderEarningAdmin(admin.ModelAdmin):
     """
     Admin for the rider earning ledger.
@@ -113,17 +115,16 @@ class RiderEarningAdmin(admin.ModelAdmin):
         ),
     )
 
-    # ------------------------------------------------------
+    # --------------------------------------------------
     # Permissions
-    # ------------------------------------------------------
+    # --------------------------------------------------
 
     def has_add_permission(self, request):
         # Rows are created by the assignment completion path.
         return False
 
     def has_change_permission(self, request, obj=None):
-        # Row contents are historical; settlement is a task
-        # responsibility.
+        # Historical earning records are not edited manually.
         return False
 
     def has_delete_permission(self, request, obj=None):
@@ -135,7 +136,7 @@ class RiderEarningAdmin(admin.ModelAdmin):
 # Platform Commission
 # ==================================================
 
-@admin.register(PlatformCommission)
+@admin.register(PlatformCommission)  # type: ignore
 class PlatformCommissionAdmin(admin.ModelAdmin):
     """
     Admin for platform commission configuration.
@@ -168,9 +169,9 @@ class PlatformCommissionAdmin(admin.ModelAdmin):
         "-created_at",
     )
 
-    # ------------------------------------------------------
+    # --------------------------------------------------
     # Form safety
-    # ------------------------------------------------------
+    # --------------------------------------------------
 
     def save_model(self, request, obj, form, change):
         """
@@ -182,7 +183,6 @@ class PlatformCommissionAdmin(admin.ModelAdmin):
         super().save_model(request, obj, form, change)
 
         if obj.is_active:
-
             PlatformCommission.objects.exclude(
                 pk=obj.pk,
             ).filter(
@@ -190,3 +190,128 @@ class PlatformCommissionAdmin(admin.ModelAdmin):
             ).update(
                 is_active=False,
             )
+
+
+# ==================================================
+# Rider Emergency Alert
+# ==================================================
+
+@admin.register(RiderEmergencyAlert)
+class RiderEmergencyAlertAdmin(admin.ModelAdmin):
+    """
+    Admin for rider emergency alerts.
+
+    Alerts are created by riders through the emergency API.
+
+    Administrators can inspect alerts, but status transitions
+    must go through the controlled acknowledgment and
+    resolution workflow.
+    """
+
+    list_display = (
+        "id",
+        "rider",
+        "assignment",
+        "status",
+        "created_at",
+        "acknowledged_at",
+        "resolved_at",
+    )
+
+    list_filter = (
+        "status",
+        "created_at",
+    )
+
+    search_fields = (
+        "rider__email",
+        "rider__phone",
+        "message",
+    )
+
+    list_select_related = (
+        "rider",
+        "assignment",
+        "acknowledged_by",
+        "resolved_by",
+    )
+
+    ordering = ("-created_at",)
+
+    list_per_page = 50
+
+    readonly_fields = (
+        "id",
+        "rider",
+        "assignment",
+        "latitude",
+        "longitude",
+        "message",
+        "status",
+        "acknowledged_by",
+        "acknowledged_at",
+        "resolved_by",
+        "resolved_at",
+        "created_at",
+        "updated_at",
+    )
+
+    fieldsets = (
+        (
+            "Emergency Details",
+            {
+                "fields": (
+                    "id",
+                    "rider",
+                    "assignment",
+                    "message",
+                    "latitude",
+                    "longitude",
+                    "status",
+                ),
+            },
+        ),
+        (
+            "Acknowledgment",
+            {
+                "fields": (
+                    "acknowledged_by",
+                    "acknowledged_at",
+                ),
+            },
+        ),
+        (
+            "Resolution",
+            {
+                "fields": (
+                    "resolved_by",
+                    "resolved_at",
+                ),
+            },
+        ),
+        (
+            "Timestamps",
+            {
+                "fields": (
+                    "created_at",
+                    "updated_at",
+                ),
+            },
+        ),
+    )
+
+    # --------------------------------------------------
+    # Permissions
+    # --------------------------------------------------
+
+    def has_add_permission(self, request):
+        # Emergency alerts must originate from riders.
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        # Prevent uncontrolled status changes.
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        # Preserve emergency records for audit purposes.
+        return False

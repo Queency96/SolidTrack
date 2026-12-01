@@ -4,7 +4,7 @@ from django.http import JsonResponse
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_POST
 from order.services import PaymentService
-from checkout.services.exceptions import (
+from order.services.exceptions import (
     InvalidWebhookSignature,
     WebhookPayloadError,
 )

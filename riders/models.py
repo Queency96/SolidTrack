@@ -4,6 +4,7 @@ from django.db import models
 from common.models import TimeStampedModel
 from decimal import Decimal
 from django.core.exceptions import ValidationError
+from django.core.validators import MinValueValidator
 
 
 
@@ -654,3 +655,468 @@ class PlatformCommission(TimeStampedModel):
             net = Decimal("0.00")
 
         return commission, net
+    
+
+
+
+class RiderDeliveryProof(TimeStampedModel):
+    """
+    Proof of delivery submitted by the assigned rider.
+
+    One proof record is allowed per delivery assignment.
+    The rider submits proof after arriving at the destination
+    and before final OTP verification.
+    """
+
+    id = models.UUIDField(
+        primary_key=True,
+        default=uuid.uuid4,
+        editable=False,
+    )
+
+    assignment = models.OneToOneField(
+        "deliveries.DeliveryAssignment",
+        on_delete=models.PROTECT,
+        related_name="delivery_proof",
+    )
+
+    photo = models.ImageField(
+        upload_to="riders/delivery_proofs/photos/",
+    )
+
+    signature = models.ImageField(
+        upload_to="riders/delivery_proofs/signatures/",
+    )
+
+    notes = models.TextField(
+        blank=True,
+    )
+
+    submitted_at = models.DateTimeField(
+        auto_now_add=True,
+    )
+
+    class Meta:
+        ordering = ("-submitted_at",)
+        verbose_name = "Rider Delivery Proof"
+        verbose_name_plural = "Rider Delivery Proofs"
+
+    def clean(self):
+        super().clean()
+
+        if not self.assignment_id: # typre: ignore
+            raise ValidationError(
+                "A delivery assignment is required."
+            )
+
+        if self.assignment_id: # type: ignore
+            if (
+                self.assignment.status
+                != "ARRIVED_DESTINATION"
+            ):
+                raise ValidationError(
+                    "Delivery proof can only be submitted "
+                    "after the rider arrives at the destination."
+                )
+
+    def __str__(self):
+        return (
+            f"Proof - "
+            f"{self.assignment.delivery.tracking_number}"
+        )
+
+
+
+class RiderEmergencyAlert(TimeStampedModel):
+    class Status(models.TextChoices):
+        OPEN = "OPEN", "Open"
+        ACKNOWLEDGED = "ACKNOWLEDGED", "Acknowledged"
+        RESOLVED = "RESOLVED", "Resolved"
+        CANCELLED = "CANCELLED", "Cancelled"
+
+    id = models.UUIDField(
+        primary_key=True,
+        default=uuid.uuid4,
+        editable=False,
+    )
+
+    rider = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        related_name="rider_emergency_alerts",
+    )
+
+    assignment = models.ForeignKey(
+        "deliveries.DeliveryAssignment",
+        on_delete=models.PROTECT,
+        related_name="emergency_alerts",
+        null=True,
+        blank=True,
+    )
+
+    latitude = models.DecimalField(
+        max_digits=9,
+        decimal_places=6,
+        null=True,
+        blank=True,
+    )
+
+    longitude = models.DecimalField(
+        max_digits=9,
+        decimal_places=6,
+        null=True,
+        blank=True,
+    )
+
+    message = models.TextField(blank=True)
+
+    status = models.CharField(
+        max_length=20,
+        choices=Status.choices,
+        default=Status.OPEN,
+        db_index=True,
+    )
+
+    acknowledged_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="acknowledged_rider_emergencies",
+    )
+
+    acknowledged_at = models.DateTimeField(
+        null=True,
+        blank=True,
+    )
+
+    resolved_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="resolved_rider_emergencies",
+    )
+
+    resolved_at = models.DateTimeField(
+        null=True,
+        blank=True,
+    )
+
+    class Meta:
+        ordering = ("-created_at",)
+        indexes = [
+            models.Index(fields=("rider", "status")),
+            models.Index(fields=("status", "created_at")),
+        ]
+
+    def clean(self):
+        super().clean()
+
+        if self.assignment_id and self.rider_id: # type: ignore
+            if self.assignment.rider_id != self.rider_id: # type: ignore
+                raise ValidationError(
+                    "The assignment must belong to this rider."
+                )
+
+        if self.latitude is not None and not (
+            Decimal("-90") <= self.latitude <= Decimal("90")
+        ):
+            raise ValidationError("Invalid latitude.")
+
+        if self.longitude is not None and not (
+            Decimal("-180") <= self.longitude <= Decimal("180")
+        ):
+            raise ValidationError("Invalid longitude.")
+
+    def __str__(self):
+        return f"Emergency alert - {self.rider.email}"
+
+
+
+
+def generate_rider_withdrawal_reference():
+    return f"RIDER-WD-{uuid.uuid4().hex.upper()}"
+
+
+class RiderBankAccount(TimeStampedModel):
+    """
+    A rider's bank beneficiary used for Paystack payouts.
+
+    The Paystack recipient code is stored so approved
+    withdrawals can use the registered beneficiary.
+    """
+
+    id = models.UUIDField(
+        primary_key=True,
+        default=uuid.uuid4,
+        editable=False,
+    )
+
+    rider = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="rider_bank_accounts",
+    )
+
+    bank_name = models.CharField(
+        max_length=150,
+    )
+
+    bank_code = models.CharField(
+        max_length=20,
+    )
+
+    account_number = models.CharField(
+        max_length=20,
+    )
+
+    account_name = models.CharField(
+        max_length=255,
+    )
+
+    recipient_code = models.CharField(
+        max_length=100,
+        blank=True,
+        null=True,
+        unique=True,
+        help_text="Paystack transfer recipient code.",
+    )
+
+    is_verified = models.BooleanField(
+        default=False,
+    )
+
+    is_default = models.BooleanField(
+        default=False,
+    )
+
+    is_active = models.BooleanField(
+        default=True,
+    )
+
+    class Meta:
+        ordering = ["-is_default", "-created_at"]
+        indexes = [
+            models.Index(
+                fields=["rider", "is_active"],
+                name="rider_bank_active_idx",
+            ),
+        ]
+        constraints = [
+            models.UniqueConstraint(
+                fields=[
+                    "rider",
+                    "bank_code",
+                    "account_number",
+                ],
+                name="unique_rider_bank_account",
+            ),
+        ]
+
+    def clean(self):
+        super().clean()
+
+        if self.rider_id: # type: ignore
+            if getattr(self.rider, "role", None) != "RIDER":
+                raise ValidationError(
+                    "Only rider accounts can register bank accounts."
+                )
+
+        if self.account_number and not self.account_number.isdigit():
+            raise ValidationError(
+                "Bank account number must contain digits only."
+            )
+
+        if self.is_default and not self.is_active:
+            raise ValidationError(
+                "An inactive bank account cannot be the default account."
+            )
+
+    def __str__(self):
+        return (
+            f"{self.rider.email} - "
+            f"{self.bank_name} ({self.account_number})"
+        )
+
+
+class RiderWithdrawal(TimeStampedModel):
+    """
+    Auditable rider wallet withdrawal request.
+
+    Wallet reservation and release are recorded through
+    WalletTransaction references. Paystack transfer status
+    is tracked separately from admin approval.
+    """
+
+    class Status(models.TextChoices):
+        PENDING = "PENDING", "Pending approval"
+        APPROVED = "APPROVED", "Approved"
+        PROCESSING = "PROCESSING", "Processing payout"
+        SUCCESS = "SUCCESS", "Successful"
+        FAILED = "FAILED", "Failed"
+        REJECTED = "REJECTED", "Rejected"
+
+    id = models.UUIDField(
+        primary_key=True,
+        default=uuid.uuid4,
+        editable=False,
+    )
+
+    rider = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        related_name="rider_withdrawals",
+    )
+
+    bank_account = models.ForeignKey(
+        RiderBankAccount,
+        on_delete=models.PROTECT,
+        related_name="withdrawals",
+    )
+
+    amount = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        validators=[
+            MinValueValidator(Decimal("0.01")),
+        ],
+    )
+
+    currency = models.CharField(
+        max_length=3,
+        default="NGN",
+    )
+
+    reference = models.CharField(
+        max_length=100,
+        unique=True,
+        default=generate_rider_withdrawal_reference,
+        editable=False,
+    )
+
+    status = models.CharField(
+        max_length=20,
+        choices=Status.choices,
+        default=Status.PENDING,
+        db_index=True,
+    )
+
+    # Wallet reservation transaction.
+    reservation_transaction = models.ForeignKey(
+        "wallet.WalletTransaction",
+        on_delete=models.PROTECT,
+        related_name="rider_withdrawal_reservations",
+        null=True,
+        blank=True,
+    )
+
+    # Wallet credit transaction used to release reserved funds.
+    release_transaction = models.ForeignKey(
+        "wallet.WalletTransaction",
+        on_delete=models.PROTECT,
+        related_name="rider_withdrawal_releases",
+        null=True,
+        blank=True,
+    )
+
+    # Admin approval/rejection audit.
+    reviewed_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        related_name="reviewed_rider_withdrawals",
+        null=True,
+        blank=True,
+    )
+
+    reviewed_at = models.DateTimeField(
+        null=True,
+        blank=True,
+    )
+
+    rejection_reason = models.TextField(
+        blank=True,
+    )
+
+    # Paystack payout tracking.
+    paystack_transfer_code = models.CharField(
+        max_length=100,
+        blank=True,
+    )
+
+    paystack_transfer_reference = models.CharField(
+        max_length=100,
+        blank=True,
+        db_index=True,
+    )
+
+    paystack_response = models.JSONField(
+        default=dict,
+        blank=True,
+    )
+
+    failure_reason = models.TextField(
+        blank=True,
+    )
+
+    payout_completed_at = models.DateTimeField(
+        null=True,
+        blank=True,
+    )
+
+    class Meta:
+        ordering = ["-created_at"]
+        indexes = [
+            models.Index(
+                fields=["rider", "status"],
+                name="rider_withdraw_status_idx",
+            ),
+            models.Index(
+                fields=["status", "created_at"],
+                name="withdraw_status_created_idx",
+            ),
+        ]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["paystack_transfer_reference"],
+                condition=~models.Q(paystack_transfer_reference=""),
+                name="unique_nonempty_rider_transfer_ref",
+            ),
+        ]
+
+    def clean(self):
+        super().clean()
+
+        if self.rider_id and self.bank_account_id:
+            if self.bank_account.rider_id != self.rider_id:
+                raise ValidationError(
+                    "The selected bank account does not belong "
+                    "to this rider."
+                )
+
+            if not self.bank_account.is_active:
+                raise ValidationError(
+                    "The selected bank account is inactive."
+                )
+
+            if not self.bank_account.is_verified:
+                raise ValidationError(
+                    "The selected bank account has not been verified."
+                )
+
+        if self.currency != "NGN":
+            raise ValidationError(
+                "Rider withdrawals currently support NGN only."
+            )
+
+        if self.status == self.Status.REJECTED:
+            if not self.rejection_reason:
+                raise ValidationError(
+                    "A rejection reason is required."
+                )
+
+    def __str__(self):
+        return (
+            f"{self.rider.email} - "
+            f"{self.reference} - {self.status}"
+        )

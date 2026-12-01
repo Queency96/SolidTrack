@@ -41,7 +41,6 @@ INSTALLED_APPS = [
     "riders",
     "deliveries",
     "wallet",
-    "payments",
     "tracking",
     "chat",
     "notifications",
@@ -325,5 +324,12 @@ CELERY_BEAT_SCHEDULE = {
     "common.cleanup_ip_state_mappings": {
         "task": "common.cleanup_ip_state_mappings",
         "schedule": 86400.0,
+    },
+
+    # Rider withdrawal recovery
+    # Verify existing Paystack transfers that remain PROCESSING.
+    "riders.reconcile_pending_withdrawals": {
+        "task": "riders.reconcile_pending_withdrawals",
+        "schedule": 300.0,
     },
 }

@@ -1,3 +1,4 @@
+
 """
 Thin HTTP client for the Paystack API.
 
@@ -13,7 +14,7 @@ import logging
 import requests
 
 from django.conf import settings
-
+from urllib.parse import urlencode
 from .exceptions import (
     PaymentProviderError,
     PaymentProviderTimeout,
@@ -32,14 +33,11 @@ class PaystackClient:
 
     BASE_URL = "https://api.paystack.co"
 
-    # Default timeout applies to both connect and read.
     DEFAULT_TIMEOUT = 15
-
-    # Retry budget for idempotent GETs and safe POSTs.
     DEFAULT_RETRIES = 2
 
     # ==================================================
-    # Public API
+    # Transaction API
     # ==================================================
 
     @classmethod
@@ -77,20 +75,18 @@ class PaystackClient:
             payload,
         )
 
-    # ==================================================
-
     @classmethod
     def verify_transaction(cls, *, reference):
         """
         Verify a completed transaction by reference.
-
-        Used as a backup for the webhook (e.g. when the
-        client closes the browser before Paystack's
-        callback arrives).
         """
 
-        return cls._get(f"/transaction/verify/{reference}")
+        return cls._get(
+            f"/transaction/verify/{reference}"
+        )
 
+    # ==================================================
+    # Dedicated Virtual Account API
     # ==================================================
 
     @classmethod
@@ -106,10 +102,6 @@ class PaystackClient:
     ):
         """
         Create a Dedicated Virtual Account (DVA).
-
-        preferred_bank is one of the banks Paystack
-        supports for DVAs. "paystack-titan" settles
-        fastest.
         """
 
         payload = {
@@ -129,15 +121,118 @@ class PaystackClient:
             payload,
         )
 
-    # ==================================================
-
     @classmethod
     def get_dedicated_account(cls, *, account_id):
         """
         Fetch an existing DVA by its Paystack ID.
         """
 
-        return cls._get(f"/dedicated_account/{account_id}")
+        return cls._get(
+            f"/dedicated_account/{account_id}"
+        )
+
+    # ==================================================
+    # Transfer Recipient API
+    # ==================================================
+
+    @classmethod
+    def create_transfer_recipient(
+        cls,
+        *,
+        name,
+        account_number,
+        bank_code,
+        description=None,
+        metadata=None,
+    ):
+        """
+        Register a Nigerian bank account as a Paystack
+        transfer recipient.
+
+        account_number: Bank account number.
+        bank_code: Paystack-supported bank code.
+
+        Automatic retries are disabled because repeating
+        recipient creation may create duplicate recipients.
+        """
+
+        payload = {
+            "type": "nuban",
+            "name": name,
+            "account_number": str(account_number),
+            "bank_code": str(bank_code),
+            "currency": "NGN",
+        }
+
+        if description:
+            payload["description"] = description
+
+        if metadata:
+            payload["metadata"] = metadata
+
+        return cls._post(
+            "/transferrecipient",
+            payload,
+            retries=0,
+        )
+
+    # ==================================================
+    # Transfer API
+    # ==================================================
+
+    @classmethod
+    def initiate_transfer(
+        cls,
+        *,
+        amount_kobo,
+        recipient,
+        reference,
+        reason,
+    ):
+        """
+        Initiate a transfer from the Paystack balance
+        to a registered transfer recipient.
+
+        amount_kobo: Amount in kobo.
+        recipient: Paystack transfer recipient code.
+        reference: Unique application-generated reference.
+
+        Automatic retries are deliberately disabled.
+
+        A timeout or connection failure does not prove
+        that Paystack failed to process the transfer.
+        The caller must verify the transfer reference
+        before attempting another transfer.
+        """
+
+        payload = {
+            "source": "balance",
+            "amount": int(amount_kobo),
+            "recipient": recipient,
+            "reference": reference,
+            "reason": reason,
+            "currency": "NGN",
+        }
+
+        return cls._post(
+            "/transfer",
+            payload,
+            retries=0,
+        )
+
+    @classmethod
+    def verify_transfer(cls, *, reference):
+        """
+        Verify a transfer using its unique reference.
+
+        This should be used to reconcile transfers whose
+        initiation request timed out or returned an
+        uncertain result.
+        """
+
+        return cls._get(
+            f"/transfer/verify/{reference}"
+        )
 
     # ==================================================
     # HTTP primitives
@@ -148,30 +243,49 @@ class PaystackClient:
         return cls._request("GET", path)
 
     @classmethod
-    def _post(cls, path, payload):
-        return cls._request("POST", path, payload)
+    def _post(cls, path, payload, retries=None):
+        return cls._request(
+            "POST",
+            path,
+            payload,
+            retries=retries,
+        )
 
     # ==================================================
 
     @classmethod
-    def _request(cls, method, path, payload=None):
+    def _request(
+        cls,
+        method,
+        path,
+        payload=None,
+        retries=None,
+    ):
         """
         Execute an HTTP request against Paystack.
 
-        Retries on connection errors and 5xx responses.
-        Does not retry on 4xx — those are deterministic
-        client errors.
+        Retries connection errors, timeouts, and 5xx
+        responses according to the configured retry budget.
+
+        Individual calls can override the retry budget.
+        Transfer creation and initiation use zero retries
+        to prevent duplicate financial operations.
         """
 
         url = f"{cls.BASE_URL}{path}"
         headers = cls._build_headers()
 
+        retry_budget = (
+            cls.DEFAULT_RETRIES
+            if retries is None
+            else max(0, int(retries))
+        )
+
         last_exception = None
 
-        for attempt in range(cls.DEFAULT_RETRIES + 1):
+        for attempt in range(retry_budget + 1):
 
             try:
-
                 response = requests.request(
                     method,
                     url,
@@ -181,11 +295,11 @@ class PaystackClient:
                 )
 
             except requests.Timeout as exc:
-
                 last_exception = exc
 
                 logger.warning(
-                    "Paystack %s %s timed out (attempt %s).",
+                    "Paystack %s %s timed out "
+                    "(attempt %s).",
                     method,
                     path,
                     attempt + 1,
@@ -194,7 +308,6 @@ class PaystackClient:
                 continue
 
             except requests.ConnectionError as exc:
-
                 last_exception = exc
 
                 logger.warning(
@@ -207,12 +320,7 @@ class PaystackClient:
 
                 continue
 
-            # ----------------------------------------------
-            # Retry on 5xx.
-            # ----------------------------------------------
-
             if 500 <= response.status_code < 600:
-
                 last_exception = PaymentProviderError(
                     f"Paystack returned {response.status_code}."
                 )
@@ -235,9 +343,15 @@ class PaystackClient:
         # --------------------------------------------------
 
         if isinstance(last_exception, requests.Timeout):
-
             raise PaymentProviderTimeout(
-                "Paystack request timed out."
+                "Paystack request timed out. "
+                "The operation outcome may be uncertain."
+            ) from last_exception
+
+        if isinstance(last_exception, requests.ConnectionError):
+            raise PaymentProviderError(
+                "Could not establish a connection to Paystack. "
+                "The operation outcome may be uncertain."
             ) from last_exception
 
         raise PaymentProviderError(
@@ -248,7 +362,6 @@ class PaystackClient:
 
     @staticmethod
     def _build_headers():
-
         secret = getattr(
             settings,
             "PAYSTACK_SECRET_KEY",
@@ -256,7 +369,6 @@ class PaystackClient:
         )
 
         if not secret:
-
             raise PaymentProviderError(
                 "PAYSTACK_SECRET_KEY is not configured."
             )
@@ -272,33 +384,27 @@ class PaystackClient:
     @staticmethod
     def _parse_response(response):
         """
-        Parse a Paystack response into a dict.
+        Parse a Paystack response into a dictionary.
 
-        Paystack responses always have:
-
-            {
-                "status": bool,
-                "message": str,
-                "data": dict | list | None,
-            }
-
-        We return the whole body so callers can access
-        `status` and `message`; the DVA generator extracts
-        `data`.
+        Returns the complete response body so callers
+        can access status, message, and data.
         """
 
         try:
             body = response.json()
 
         except ValueError as exc:
-
             raise PaymentProviderError(
                 f"Paystack returned non-JSON "
                 f"(status={response.status_code})."
             ) from exc
 
-        if response.status_code >= 400:
+        if not isinstance(body, dict):
+            raise PaymentProviderError(
+                "Paystack returned an unexpected response format."
+            )
 
+        if response.status_code >= 400:
             message = body.get("message") or (
                 f"Paystack error {response.status_code}."
             )
@@ -306,10 +412,37 @@ class PaystackClient:
             raise PaymentProviderError(message)
 
         if not body.get("status"):
-
             raise PaymentProviderError(
                 body.get("message")
                 or "Paystack reported failure."
             )
 
         return body
+
+
+    def resolve_bank_account(self, account_number: str, bank_code: str) -> dict:
+        """
+        Resolve a Nigerian bank account through Paystack.
+
+        Returns Paystack's response containing the verified account name
+        and account number.
+        """
+        account_number = str(account_number).strip()
+        bank_code = str(bank_code).strip()
+
+        if not account_number.isdigit():
+            raise ValueError("Account number must contain digits only.")
+
+        if not bank_code:
+            raise ValueError("Bank code is required.")
+
+        query = urlencode({
+            "account_number": account_number,
+            "bank_code": bank_code,
+        })
+
+        return self._request(
+            "GET",
+            f"/bank/resolve?{query}",
+            retries=0,
+        )

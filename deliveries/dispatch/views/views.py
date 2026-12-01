@@ -1,6 +1,4 @@
-from django.db.models import Q
 from django.shortcuts import get_object_or_404
-
 from rest_framework import status
 from rest_framework.generics import GenericAPIView
 from rest_framework.permissions import (
@@ -8,7 +6,6 @@ from rest_framework.permissions import (
     IsAdminUser,
 )
 from rest_framework.response import Response
-
 from deliveries.models import (
     Delivery,
     DeliveryAssignment,
@@ -27,6 +24,13 @@ from deliveries.dispatch.exceptions import (
     InvalidOfferState,
 )
 
+from riders.delivery_serializers import (
+    RiderDeliveryAssignmentSerializer,
+    RiderDeliveryOfferSerializer,
+)
+
+from riders.permissions import IsRider
+
 
 # ==========================================================
 # Admin dispatch endpoints
@@ -36,9 +40,8 @@ class TriggerDispatchView(GenericAPIView):
     """
     Manually trigger dispatch for a delivery.
 
-    Under the automatic flow, dispatch is already started by
-    DeliveryService.create_delivery -> DispatchCoordinator.delivery_created.
-    This endpoint is a manual/recovery hook for admin use.
+    Automatic dispatch normally starts through
+    DeliveryService.create_delivery.
     """
 
     permission_classes = [IsAdminUser]
@@ -61,13 +64,9 @@ class TriggerDispatchView(GenericAPIView):
 
 class DispatchDeliveryView(GenericAPIView):
     """
-    Start dispatch for a delivery that is not yet terminal.
+    Start dispatch for a delivery that is not terminal.
 
-    This is the normal admin "dispatch now" action. It
-    refuses to operate on CANCELLED or DELIVERED deliveries.
-
-    To restart a cancelled delivery, use
-    AdminRetryDispatchView instead.
+    Cancelled deliveries must use AdminRetryDispatchView.
     """
 
     permission_classes = [IsAdminUser]
@@ -90,49 +89,17 @@ class DispatchDeliveryView(GenericAPIView):
 
 class AdminRetryDispatchView(GenericAPIView):
     """
-    Restart dispatch for a CANCELLED delivery.
+    Restart dispatch for a cancelled delivery.
 
-    Flow
-    ----
-    1. If the delivery is CANCELLED, restart its cancelled
-       assignment via AssignmentService.
-       restart_cancelled_assignment, which moves the
-       delivery back to WAITING_FOR_RIDER.
-    2. Run DispatchCoordinator.dispatch() to begin a fresh
-       dispatch cycle.
-
-    Why this differs from DispatchDeliveryView
-    ------------------------------------------
-    DispatchCoordinator.dispatch() refuses to operate on
-    terminal (CANCELLED) deliveries. To dispatch a
-    cancelled delivery, the assignment must first be
-    explicitly restarted by admin/staff. This view
-    orchestrates both steps in one call.
-
-    Admin-only.
-
-    Preconditions
-    -------------
-    - Delivery status is CANCELLED.
-    - The delivery has a DeliveryAssignment in
-      CANCELLED + inactive state.
-
-    On success the delivery is dispatched afresh and a
-    new DeliveryOffer is created for the next eligible
-    rider.
+    A cancelled inactive assignment must first be explicitly
+    restarted before a new dispatch cycle can begin.
     """
 
     permission_classes = [IsAdminUser]
     serializer_class = DispatchResultSerializer
 
     def post(self, request, pk):
-
         delivery = get_object_or_404(Delivery, pk=pk)
-
-        # --------------------------------------------------
-        # Step 1 — if the delivery is CANCELLED, restart
-        # the cancelled assignment first.
-        # --------------------------------------------------
 
         if delivery.status == Delivery.DeliveryStatus.CANCELLED:
 
@@ -148,8 +115,7 @@ class AdminRetryDispatchView(GenericAPIView):
                     {
                         "success": False,
                         "message": (
-                            "Delivery has no assignment to "
-                            "restart."
+                            "Delivery has no assignment to restart."
                         ),
                     },
                     status=status.HTTP_400_BAD_REQUEST,
@@ -170,14 +136,6 @@ class AdminRetryDispatchView(GenericAPIView):
                 )
 
             delivery.refresh_from_db()
-
-        # --------------------------------------------------
-        # Step 2 — dispatch as normal.
-        #
-        # DispatchDeliveryView could do this step alone, but
-        # this view exists because it also handles the
-        # restart-in-place case in one endpoint.
-        # --------------------------------------------------
 
         result = DispatchCoordinator.dispatch(delivery)
 
@@ -235,7 +193,7 @@ class DeliveryOfferResponseView(GenericAPIView):
     Rider accepts or rejects a delivery offer.
     """
 
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsAuthenticated, IsRider]
     serializer_class = DeliveryOfferResponseSerializer
 
     def post(self, request, pk):
@@ -269,23 +227,23 @@ class DeliveryOfferResponseView(GenericAPIView):
 
 
 # ==========================================================
-# Rider reads
+# Rider assignment and offer reads
 # ==========================================================
 
 class DeliveryAssignmentDetailView(GenericAPIView):
     """
     Retrieve assignment details.
 
-    Visibility (D2-B):
-        - the rider who owns the assignment, or
-        - staff / superuser.
+    Visibility:
+        - The rider who owns the assignment.
+        - Staff or superusers.
 
-    Customers view assignment information through the
-    delivery detail endpoint, not directly here.
+    Customers access assignment information through
+    the delivery detail endpoint.
     """
 
     permission_classes = [IsAuthenticated]
-    serializer_class = DeliveryAssignmentSerializer
+    serializer_class = RiderDeliveryAssignmentSerializer
 
     def get(self, request, pk):
         queryset = DeliveryAssignment.objects.all()
@@ -303,36 +261,36 @@ class DeliveryAssignmentDetailView(GenericAPIView):
 
 class RiderCurrentAssignmentView(GenericAPIView):
     """
-    Current active assignment for the authenticated rider.
+    Return the authenticated rider's current active assignment.
 
-    ASSIGNED is intentionally excluded here:
-
-        - Before acceptance, the rider interacts with the
-          assignment through their DeliveryOffer.
-        - After acceptance, the assignment becomes ACCEPTED
-          and appears here.
-
-    This gives the rider a clean split:
-
-        DeliveryOffersView          -> pre-acceptance
-        RiderCurrentAssignmentView  -> post-acceptance
+    ASSIGNED is intentionally excluded because the rider
+    interacts with the offer before accepting the assignment.
     """
 
-    permission_classes = [IsAuthenticated]
-    serializer_class = DeliveryAssignmentSerializer
+    permission_classes = [IsAuthenticated, IsRider]
+    serializer_class = RiderDeliveryAssignmentSerializer
 
     def get(self, request):
         assignment = (
             DeliveryAssignment.objects
-            .filter(rider=request.user)
+            .filter(
+                rider=request.user, # type: ignore
+                is_active=True, # type: ignore
+            )
             .exclude(
                 status__in=[
                     DeliveryAssignment.AssignmentStatus.COMPLETED,
                     DeliveryAssignment.AssignmentStatus.CANCELLED,
+                    DeliveryAssignment.AssignmentStatus.REJECTED,
+                    DeliveryAssignment.AssignmentStatus.FAILED,
                     DeliveryAssignment.AssignmentStatus.ASSIGNED,
                 ]
             )
-            .select_related("delivery", "rider", "assigned_by")
+            .select_related(
+                "delivery",
+                "rider",
+                "assigned_by",
+            )
             .order_by("-assigned_at")
             .first()
         )
@@ -351,18 +309,16 @@ class RiderCurrentAssignmentView(GenericAPIView):
 
 class RiderAssignmentsView(GenericAPIView):
     """
-    List assignments for the authenticated rider.
-
-    Pagination is currently not applied.
+    List all assignments belonging to the authenticated rider.
     """
 
-    permission_classes = [IsAuthenticated]
-    serializer_class = DeliveryAssignmentSerializer
+    permission_classes = [IsAuthenticated, IsRider]
+    serializer_class = RiderDeliveryAssignmentSerializer
 
     def get(self, request):
         assignments = (
             DeliveryAssignment.objects
-            .filter(rider=request.user)
+            .filter(rider=request.user) # type: ignore
             .select_related(
                 "delivery",
                 "rider",
@@ -382,34 +338,37 @@ class RiderAssignmentsView(GenericAPIView):
 class DeliveryOffersView(GenericAPIView):
     """
     List offers belonging to the authenticated rider.
-
-    Pagination is currently not applied.
     """
 
-    permission_classes = [IsAuthenticated]
-    serializer_class = DeliveryOfferSerializer
+    permission_classes = [IsAuthenticated, IsRider]
+    serializer_class = RiderDeliveryOfferSerializer
 
     def get(self, request):
         offers = (
             DeliveryOffer.objects
-            .filter(rider=request.user)
-            .select_related("delivery", "rider")
+            .filter(rider=request.user) # type: ignore
+            .select_related(
+                "delivery",
+                "rider",
+            )
             .order_by("-created_at")
         )
 
         return Response(
-            self.get_serializer(offers, many=True).data
+            self.get_serializer(
+                offers,
+                many=True,
+            ).data
         )
 
 
 class DeliveryOfferDetailView(GenericAPIView):
     """
-    Retrieve a delivery offer belonging to the
-    authenticated rider.
+    Retrieve an offer belonging to the authenticated rider.
     """
 
-    permission_classes = [IsAuthenticated]
-    serializer_class = DeliveryOfferSerializer
+    permission_classes = [IsAuthenticated, IsRider]
+    serializer_class = RiderDeliveryOfferSerializer
 
     def get(self, request, pk):
         offer = get_object_or_404(
@@ -426,8 +385,8 @@ class DeliveryOfferDetailView(GenericAPIView):
 # ==========================================================
 
 class AcceptAssignmentView(GenericAPIView):
-    permission_classes = [IsAuthenticated]
-    serializer_class = DeliveryAssignmentSerializer
+    permission_classes = [IsAuthenticated, IsRider]
+    serializer_class = RiderDeliveryAssignmentSerializer
 
     def post(self, request, pk):
         assignment = get_object_or_404(
@@ -442,8 +401,8 @@ class AcceptAssignmentView(GenericAPIView):
 
 
 class StartPickupView(GenericAPIView):
-    permission_classes = [IsAuthenticated]
-    serializer_class = DeliveryAssignmentSerializer
+    permission_classes = [IsAuthenticated, IsRider]
+    serializer_class = RiderDeliveryAssignmentSerializer
 
     def post(self, request, pk):
         assignment = get_object_or_404(
@@ -458,8 +417,8 @@ class StartPickupView(GenericAPIView):
 
 
 class ArrivePickupView(GenericAPIView):
-    permission_classes = [IsAuthenticated]
-    serializer_class = DeliveryAssignmentSerializer
+    permission_classes = [IsAuthenticated, IsRider]
+    serializer_class = RiderDeliveryAssignmentSerializer
 
     def post(self, request, pk):
         assignment = get_object_or_404(
@@ -474,8 +433,8 @@ class ArrivePickupView(GenericAPIView):
 
 
 class PickupCompletedView(GenericAPIView):
-    permission_classes = [IsAuthenticated]
-    serializer_class = DeliveryAssignmentSerializer
+    permission_classes = [IsAuthenticated, IsRider]
+    serializer_class = RiderDeliveryAssignmentSerializer
 
     def post(self, request, pk):
         assignment = get_object_or_404(
@@ -490,8 +449,8 @@ class PickupCompletedView(GenericAPIView):
 
 
 class StartDeliveryView(GenericAPIView):
-    permission_classes = [IsAuthenticated]
-    serializer_class = DeliveryAssignmentSerializer
+    permission_classes = [IsAuthenticated, IsRider]
+    serializer_class = RiderDeliveryAssignmentSerializer
 
     def post(self, request, pk):
         assignment = get_object_or_404(
@@ -506,8 +465,8 @@ class StartDeliveryView(GenericAPIView):
 
 
 class ArriveDestinationView(GenericAPIView):
-    permission_classes = [IsAuthenticated]
-    serializer_class = DeliveryAssignmentSerializer
+    permission_classes = [IsAuthenticated, IsRider]
+    serializer_class = RiderDeliveryAssignmentSerializer
 
     def post(self, request, pk):
         assignment = get_object_or_404(
@@ -522,19 +481,43 @@ class ArriveDestinationView(GenericAPIView):
 
 
 class CompleteDeliveryView(GenericAPIView):
-    permission_classes = [IsAuthenticated]
-    serializer_class = DeliveryAssignmentSerializer
+    """
+    Prevent direct assignment completion.
+
+    Final delivery completion must use the order's rider OTP
+    verification endpoint:
+
+        POST /orders/rider-otp/<order_uuid>/verify-otp/
+
+    This ensures customer handover is verified before the
+    assignment, delivery, fulfillment, and packages are
+    marked as delivered.
+
+
+
+    The frontend should obtain the order ID from:
+    assignment.delivery.fulfillment.order_id
+
+    """
+
+    permission_classes = [IsAuthenticated, IsRider]
+    serializer_class = RiderDeliveryAssignmentSerializer
 
     def post(self, request, pk):
-        assignment = get_object_or_404(
-            DeliveryAssignment,
-            pk=pk,
-            rider=request.user,
+        return Response(
+            {
+                "success": False,
+                "message": (
+                    "Direct completion is disabled. Submit the "
+                    "customer's delivery OTP through the order "
+                    "rider OTP verification endpoint."
+                ),
+                "otp_verification_endpoint": (
+                    "/orders/rider-otp/{order_id}/verify-otp/"
+                ),
+            },
+            status=status.HTTP_405_METHOD_NOT_ALLOWED,
         )
-
-        assignment = AssignmentService.complete(assignment)
-
-        return Response(self.get_serializer(assignment).data)
 
 
 # ==========================================================
@@ -545,12 +528,8 @@ class AdminCancelAssignmentView(GenericAPIView):
     """
     Admin/staff cancellation of an active assignment.
 
-    Riders cannot cancel assignments (D1-A).
-
-    Cancellation requires a reason and goes through
-    AssignmentService.cancel_by_admin, which is the sole
-    authority for this transition and for restoring rider
-    availability.
+    Riders cannot cancel assignments.
+    Cancellation goes through AssignmentService.
     """
 
     permission_classes = [IsAdminUser]
