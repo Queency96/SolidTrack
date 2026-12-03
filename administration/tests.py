@@ -1,7 +1,16 @@
+import uuid
+from decimal import Decimal
+from accounts.models import User
 from rest_framework import status
 from rest_framework.test import APITestCase
-
-from accounts.models import User
+from administration.models import ActivityLog
+from django.test import TestCase
+from rest_framework.test import APIClient
+from vendors.models import VendorProfile
+from riders.models import RiderProfile
+from order.models import Order, OrderFulfillment
+from vendors.models import VendorStore
+from deliveries.models import Delivery
 
 
 
@@ -186,3 +195,792 @@ class AdministrationUserManagementTests(APITestCase):
         )
 
         self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)
+
+
+    def test_admin_can_deactivate_user(self):
+        self.authenticate_admin()
+
+        response = self.client.patch(
+            f"/administration/users/{self.customer.pk}/status/",
+            {"is_active": False},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 200)
+
+        self.customer.refresh_from_db()
+        self.assertFalse(self.customer.is_active)
+
+        self.assertTrue(
+            ActivityLog.objects.filter(
+                actor=self.admin,
+                category="USER_MANAGEMENT",
+                target_entity_id=str(self.customer.pk),
+                action="User account deactivated",
+            ).exists()
+        )
+
+    def test_admin_can_activate_user(self):
+        self.authenticate_admin()
+
+        response = self.client.patch(
+            f"/administration/users/{self.rider.pk}/status/",
+            {"is_active": True},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 200)
+
+        self.rider.refresh_from_db()
+        self.assertTrue(self.rider.is_active)
+
+    def test_admin_cannot_deactivate_own_account(self):
+        self.authenticate_admin()
+
+        response = self.client.patch(
+            f"/administration/users/{self.admin.pk}/status/",
+            {"is_active": False},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 400)
+
+        self.admin.refresh_from_db()
+        self.assertTrue(self.admin.is_active)
+
+    def test_admin_can_change_user_role(self):
+        self.authenticate_admin()
+
+        response = self.client.patch(
+            f"/administration/users/{self.customer.pk}/role/",
+            {"role": "RIDER"},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 200)
+
+        self.customer.refresh_from_db()
+        self.assertEqual(self.customer.role, "RIDER")
+
+        self.assertTrue(
+            ActivityLog.objects.filter(
+                actor=self.admin,
+                category="USER_MANAGEMENT",
+                target_entity_id=str(self.customer.pk),
+                action="User role changed",
+            ).exists()
+        )
+
+    def test_admin_cannot_change_own_role(self):
+        self.authenticate_admin()
+
+        response = self.client.patch(
+            f"/administration/users/{self.admin.pk}/role/",
+            {"role": "CUSTOMER"},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 400)
+
+        self.admin.refresh_from_db()
+        self.assertEqual(self.admin.role, "ADMIN")
+
+    def test_admin_cannot_assign_admin_role_through_user_endpoint(self):
+        self.authenticate_admin()
+
+        response = self.client.patch(
+            f"/administration/users/{self.customer.pk}/role/",
+            {"role": "ADMIN"},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 400)
+
+        self.customer.refresh_from_db()
+        self.assertEqual(self.customer.role, "CUSTOMER")
+
+
+
+
+class AdministrationVendorManagementTests(TestCase):
+
+    def setUp(self):
+        self.client = APIClient()
+
+        self.admin = User.objects.create_user(
+            email="vendor-admin@solidtrack.test",
+            phone_number="08011110001",
+            password="TestPassword123!",
+            role="ADMIN",
+        )
+
+        self.vendor_user = User.objects.create_user(
+            email="vendor-one@solidtrack.test",
+            phone_number="08011110002",
+            password="TestPassword123!",
+            role="VENDOR",
+        )
+
+        self.vendor = VendorProfile.objects.get(
+            user=self.vendor_user,
+        )
+
+        self.vendor.company_name = "SolidTrack Vendor One"
+        self.vendor.verification_status = (
+            VendorProfile.VerificationStatus.PENDING
+        )
+        self.vendor.save(
+            update_fields=[
+                "company_name",
+                "verification_status",
+                "updated_at",
+            ]
+        )
+
+        self.authenticate_admin()
+
+    def authenticate_admin(self):
+        self.client.force_authenticate(user=self.admin)
+
+    def test_admin_can_list_vendors(self):
+        response = self.client.get("/administration/vendors/")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.data["success"])
+        self.assertEqual(response.data["data"]["count"], 1)
+
+    def test_admin_can_search_vendors(self):
+        response = self.client.get(
+            "/administration/vendors/?search=SolidTrack Vendor One"
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["data"]["count"], 1)
+
+    def test_admin_can_filter_pending_vendors(self):
+        response = self.client.get(
+            "/administration/vendors/?verification_status=PENDING"
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["data"]["count"], 1)
+
+    def test_admin_can_retrieve_vendor_details(self):
+        response = self.client.get(
+            f"/administration/vendors/{self.vendor.pk}/"
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            response.data["data"]["company_name"],
+            "SolidTrack Vendor One",
+        )
+
+    def test_admin_can_approve_vendor(self):
+        response = self.client.patch(
+            f"/administration/vendors/{self.vendor.pk}/verification/",
+            {"verification_status": "APPROVED"},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 200)
+
+        self.vendor.refresh_from_db()
+
+        self.assertEqual(
+            self.vendor.verification_status,
+            VendorProfile.VerificationStatus.APPROVED,
+        )
+        self.assertEqual(self.vendor.approved_by, self.admin)
+        self.assertIsNotNone(self.vendor.approved_at)
+        self.assertEqual(self.vendor.rejection_reason, "")
+
+        self.assertTrue(
+            ActivityLog.objects.filter(
+                actor=self.admin,
+                category="VENDOR_MANAGEMENT",
+                target_entity_id=str(self.vendor.pk),
+                action="Vendor approved",
+            ).exists()
+        )
+
+    def test_admin_can_reject_vendor(self):
+        response = self.client.patch(
+            f"/administration/vendors/{self.vendor.pk}/verification/",
+            {
+                "verification_status": "REJECTED",
+                "rejection_reason": "Business documents are incomplete.",
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 200)
+
+        self.vendor.refresh_from_db()
+
+        self.assertEqual(
+            self.vendor.verification_status,
+            VendorProfile.VerificationStatus.REJECTED,
+        )
+        self.assertEqual(
+            self.vendor.rejection_reason,
+            "Business documents are incomplete.",
+        )
+        self.assertIsNone(self.vendor.approved_by)
+        self.assertIsNone(self.vendor.approved_at)
+
+        self.assertTrue(
+            ActivityLog.objects.filter(
+                actor=self.admin,
+                category="VENDOR_MANAGEMENT",
+                target_entity_id=str(self.vendor.pk),
+                action="Vendor rejected",
+            ).exists()
+        )
+
+    def test_vendor_rejection_requires_reason(self):
+        response = self.client.patch(
+            f"/administration/vendors/{self.vendor.pk}/verification/",
+            {"verification_status": "REJECTED"},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 400)
+
+        self.vendor.refresh_from_db()
+
+        self.assertEqual(
+            self.vendor.verification_status,
+            VendorProfile.VerificationStatus.PENDING,
+        )
+
+    def test_non_admin_cannot_list_vendors(self):
+        self.client.force_authenticate(user=self.vendor_user)
+
+        response = self.client.get("/administration/vendors/")
+
+        self.assertEqual(response.status_code, 403)
+
+    def test_non_admin_cannot_approve_vendor(self):
+        self.client.force_authenticate(user=self.vendor_user)
+
+        response = self.client.patch(
+            f"/administration/vendors/{self.vendor.pk}/verification/",
+            {"verification_status": "APPROVED"},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 403)
+
+        self.vendor.refresh_from_db()
+
+        self.assertEqual(
+            self.vendor.verification_status,
+            VendorProfile.VerificationStatus.PENDING,
+        )
+
+
+
+class AdministrationRiderManagementTests(TestCase):
+
+    def setUp(self):
+        self.client = APIClient()
+
+        self.admin = User.objects.create_user(
+            email="rider-admin@solidtrack.test",
+            phone_number="08022220001",
+            password="TestPassword123!",
+            role="ADMIN",
+        )
+
+        self.customer = User.objects.create_user(
+            email="rider-customer@solidtrack.test",
+            phone_number="08022220002",
+            password="TestPassword123!",
+            role="CUSTOMER",
+        )
+
+        self.rider_user = User.objects.create_user(
+            email="rider-one@solidtrack.test",
+            phone_number="08022220003",
+            password="TestPassword123!",
+            role="RIDER",
+            first_name="John",
+            last_name="Rider",
+        )
+
+        self.second_rider_user = User.objects.create_user(
+            email="rider-two@solidtrack.test",
+            phone_number="08022220004",
+            password="TestPassword123!",
+            role="RIDER",
+            first_name="Jane",
+            last_name="Rider",
+        )
+
+        
+        self.rider, _ = RiderProfile.objects.get_or_create(
+            user=self.rider_user,
+            defaults={
+                "vehicle_type": RiderProfile.VehicleType.BIKE,
+                "vehicle_plate_number": "LAG-123-AB",
+                "driver_license": "riders/licenses/rider-one.jpg",
+                "nin": "12345678901",
+            },
+        )
+
+        self.rider.vehicle_type = RiderProfile.VehicleType.BIKE
+        self.rider.vehicle_plate_number = "LAG-123-AB"
+        self.rider.driver_license = "riders/licenses/rider-one.jpg"
+        self.rider.nin = "12345678901"
+        self.rider.verification_status = RiderProfile.VerificationStatus.PENDING
+        self.rider.save()
+
+        self.second_rider, _ = RiderProfile.objects.get_or_create(
+            user=self.second_rider_user,
+            defaults={
+                "vehicle_type": RiderProfile.VehicleType.CAR,
+                "vehicle_plate_number": "LAG-456-CD",
+                "driver_license": "riders/licenses/rider-two.jpg",
+                "nin": "12345678902",
+            },
+        )
+
+        self.second_rider.vehicle_type = RiderProfile.VehicleType.CAR
+        self.second_rider.vehicle_plate_number = "LAG-456-CD"
+        self.second_rider.driver_license = "riders/licenses/rider-two.jpg"
+        self.second_rider.nin = "12345678902"
+        self.second_rider.verification_status = RiderProfile.VerificationStatus.APPROVED
+        self.second_rider.save()
+
+        self.authenticate_admin()
+
+    def authenticate_admin(self):
+        self.client.force_authenticate(user=self.admin)
+
+    def test_admin_can_list_riders(self):
+        response = self.client.get("/administration/riders/")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.data["success"])
+        self.assertEqual(response.data["data"]["count"], 2)
+
+    def test_admin_can_search_riders(self):
+        response = self.client.get(
+            "/administration/riders/?search=rider-one"
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["data"]["count"], 1)
+
+        self.assertEqual(
+            response.data["data"]["results"][0]["user_email"],
+            "rider-one@solidtrack.test",
+        )
+
+    def test_admin_can_filter_pending_riders(self):
+        response = self.client.get(
+            "/administration/riders/?verification_status=PENDING"
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["data"]["count"], 1)
+
+        self.assertEqual(
+            response.data["data"]["results"][0]["verification_status"],
+            "PENDING",
+        )
+
+    def test_admin_can_filter_riders_by_vehicle_type(self):
+        response = self.client.get(
+            "/administration/riders/?vehicle_type=CAR"
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["data"]["count"], 1)
+
+        self.assertEqual(
+            response.data["data"]["results"][0]["vehicle_type"],
+            "CAR",
+        )
+
+    def test_admin_can_retrieve_rider_details(self):
+        response = self.client.get(
+            f"/administration/riders/{self.rider.pk}/"
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            response.data["data"]["user_email"],
+            "rider-one@solidtrack.test",
+        )
+        self.assertEqual(
+            response.data["data"]["vehicle_plate_number"],
+            "LAG-123-AB",
+        )
+
+    def test_nonexistent_rider_returns_404(self):
+        import uuid
+
+        response = self.client.get(
+            f"/administration/riders/{uuid.uuid4()}/"
+        )
+
+        self.assertEqual(response.status_code, 404)
+
+    def test_admin_can_approve_rider_registration(self):
+        response = self.client.patch(
+            f"/administration/riders/{self.rider.pk}/verification/",
+            {"verification_status": "APPROVED"},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 200)
+
+        self.rider.refresh_from_db()
+
+        self.assertEqual(
+            self.rider.verification_status,
+            RiderProfile.VerificationStatus.APPROVED,
+        )
+        self.assertEqual(self.rider.approved_by, self.admin)
+        self.assertIsNotNone(self.rider.approved_at)
+        self.assertEqual(self.rider.rejection_reason, "")
+
+        self.assertTrue(
+            ActivityLog.objects.filter(
+                actor=self.admin,
+                category="RIDER_MANAGEMENT",
+                target_entity_id=str(self.rider.pk),
+                action="Approved rider registration",
+            ).exists()
+        )
+
+    def test_admin_can_reject_rider_registration(self):
+        response = self.client.patch(
+            f"/administration/riders/{self.rider.pk}/verification/",
+            {
+                "verification_status": "REJECTED",
+                "rejection_reason": "Invalid driver license.",
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 200)
+
+        self.rider.refresh_from_db()
+
+        self.assertEqual(
+            self.rider.verification_status,
+            RiderProfile.VerificationStatus.REJECTED,
+        )
+        self.assertEqual(
+            self.rider.rejection_reason,
+            "Invalid driver license.",
+        )
+        self.assertIsNone(self.rider.approved_by)
+        self.assertIsNone(self.rider.approved_at)
+
+        self.assertTrue(
+            ActivityLog.objects.filter(
+                actor=self.admin,
+                category="RIDER_MANAGEMENT",
+                target_entity_id=str(self.rider.pk),
+                action="Rejected rider registration",
+            ).exists()
+        )
+
+    def test_rider_rejection_requires_reason(self):
+        response = self.client.patch(
+            f"/administration/riders/{self.rider.pk}/verification/",
+            {"verification_status": "REJECTED"},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 400)
+
+        self.rider.refresh_from_db()
+
+        self.assertEqual(
+            self.rider.verification_status,
+            RiderProfile.VerificationStatus.PENDING,
+        )
+
+    def test_non_admin_cannot_list_riders(self):
+        self.client.force_authenticate(user=self.customer)
+
+        response = self.client.get("/administration/riders/")
+
+        self.assertEqual(response.status_code, 403)
+
+    def test_non_admin_cannot_approve_rider(self):
+        self.client.force_authenticate(user=self.customer)
+
+        response = self.client.patch(
+            f"/administration/riders/{self.rider.pk}/verification/",
+            {"verification_status": "APPROVED"},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 403)
+
+        self.rider.refresh_from_db()
+
+        self.assertEqual(
+            self.rider.verification_status,
+            RiderProfile.VerificationStatus.PENDING,
+        )
+
+
+class AdministrationDeliveryManagementTests(TestCase):
+    def setUp(self):
+        self.client = APIClient()
+
+        self.admin = User.objects.create_user(
+            email="delivery-admin@example.com",
+            phone_number="08011111111",
+            password="TestPassword123!",
+            role="ADMIN",
+        )
+
+        self.customer = User.objects.create_user(
+            email="delivery-customer@example.com",
+            phone_number="08022222222",
+            password="TestPassword123!",
+            role="CUSTOMER",
+        )
+
+        self.vendor_user = User.objects.create_user(
+            email="delivery-vendor@example.com",
+            phone_number="08033333333",
+            password="TestPassword123!",
+            role="VENDOR",
+        )
+
+        self.vendor = VendorProfile.objects.get(
+            user=self.vendor_user,
+        )
+
+        self.store = VendorStore.objects.create(
+            vendor=self.vendor,
+            name="Delivery Test Store",
+            slug="delivery-test-store",
+            address_line_1="10 Marina Road",
+            city="Lagos",
+            state="Lagos",
+            latitude=Decimal("6.4541000"),
+            longitude=Decimal("3.3947000"),
+        )
+
+        self.order = Order.objects.create(
+            customer=self.customer,
+            order_number="ST-DELIVERY-TEST-001",
+        )
+
+        self.fulfillment = OrderFulfillment.objects.create(
+            order=self.order,
+            store=self.store,
+            store_name=self.store.name,
+            store_address_line_1=self.store.address_line_1,
+            store_city=self.store.city,
+            store_state=self.store.state,
+            store_latitude=self.store.latitude,
+            store_longitude=self.store.longitude,
+        )
+
+        self.delivery = Delivery.objects.create(
+            fulfillment=self.fulfillment,
+            customer=self.customer,
+            vendor=self.vendor,
+            pickup_store=self.store,
+            pickup_store_name=self.store.name,
+            delivery_type="INSTANT",
+            package_size="SMALL",
+            payment_status="PENDING",
+        )
+
+    def authenticate_as(self, user):
+        self.client.force_authenticate(user=user)
+
+    def test_admin_can_list_deliveries(self):
+        self.authenticate_as(self.admin)
+
+        response = self.client.get(
+            "/administration/deliveries/",
+        )
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_200_OK,
+        )
+
+        self.assertTrue(response.data["success"])
+        self.assertEqual(
+            response.data["data"]["count"],
+            1,
+        )
+
+        self.assertEqual(
+            str(response.data["data"]["results"][0]["id"]),
+            str(self.delivery.id),
+        )
+
+    def test_unauthenticated_user_cannot_list_deliveries(self):
+        response = self.client.get(
+            "/administration/deliveries/",
+        )
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_401_UNAUTHORIZED,
+        )
+
+    def test_non_admin_cannot_list_deliveries(self):
+        self.authenticate_as(self.customer)
+
+        response = self.client.get(
+            "/administration/deliveries/",
+        )
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_403_FORBIDDEN,
+        )
+
+    def test_admin_can_retrieve_delivery_detail(self):
+        self.authenticate_as(self.admin)
+
+        response = self.client.get(
+            f"/administration/deliveries/{self.delivery.id}/",
+        )
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_200_OK,
+        )
+
+        self.assertTrue(response.data["success"])
+        self.assertEqual(
+            str(response.data["data"]["id"]),
+            str(self.delivery.id),
+        )
+
+    def test_missing_delivery_returns_404(self):
+        self.authenticate_as(self.admin)
+
+        response = self.client.get(
+            f"/administration/deliveries/{uuid.uuid4()}/",
+        )
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_404_NOT_FOUND,
+        )
+
+    def test_delivery_list_can_filter_by_status(self):
+        self.authenticate_as(self.admin)
+
+        response = self.client.get(
+            "/administration/deliveries/",
+            {"status": "PENDING"},
+        )
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_200_OK,
+        )
+
+        self.assertEqual(
+            response.data["data"]["count"],
+            1,
+        )
+
+    def test_delivery_list_can_filter_by_payment_status(self):
+        self.authenticate_as(self.admin)
+
+        response = self.client.get(
+            "/administration/deliveries/",
+            {"payment_status": "PENDING"},
+        )
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_200_OK,
+        )
+
+        self.assertEqual(
+            response.data["data"]["count"],
+            1,
+        )
+
+    def test_delivery_list_can_search_by_tracking_number(self):
+        self.authenticate_as(self.admin)
+
+        response = self.client.get(
+            "/administration/deliveries/",
+            {"search": self.delivery.tracking_number},
+        )
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_200_OK,
+        )
+
+        self.assertEqual(
+            response.data["data"]["count"],
+            1,
+        )
+
+    def test_delivery_list_can_search_by_customer_email(self):
+        self.authenticate_as(self.admin)
+
+        response = self.client.get(
+            "/administration/deliveries/",
+            {"search": self.customer.email},
+        )
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_200_OK,
+        )
+
+        self.assertEqual(
+            response.data["data"]["count"],
+            1,
+        )
+
+    def test_delivery_list_can_filter_by_customer(self):
+        self.authenticate_as(self.admin)
+
+        response = self.client.get(
+            "/administration/deliveries/",
+            {"customer_id": str(self.customer.id)},
+        )
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_200_OK,
+        )
+
+        self.assertEqual(
+            response.data["data"]["count"],
+            1,
+        )
+
+    def test_delivery_list_can_filter_by_vendor(self):
+        self.authenticate_as(self.admin)
+
+        response = self.client.get(
+            "/administration/deliveries/",
+            {"vendor_id": str(self.vendor.id)},
+        )
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_200_OK,
+        )
+
+        self.assertEqual(
+            response.data["data"]["count"],
+            1,
+        )

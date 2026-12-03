@@ -1,8 +1,9 @@
+import logging
 from decimal import Decimal
-
-from django.db.models import Count, Sum
+from django.db import transaction
+from django.db.models import Count, Sum, Q
 from django.shortcuts import get_object_or_404
-
+from django.utils import timezone
 from rest_framework import status
 from rest_framework.generics import GenericAPIView
 from rest_framework.permissions import IsAuthenticated
@@ -16,8 +17,26 @@ from order.models import Order, OrderPayment
 from deliveries.models import Delivery
 
 from .permissions import IsSolidTrackAdmin
-from .serializers import AdminUserSerializer
+from .serializers import (
+    AdminUserSerializer,
+    AdminUserStatusSerializer,
+    AdminUserRoleSerializer,
+    AdminVendorSerializer,
+    AdminVendorVerificationSerializer,
+    AdminRiderSerializer,
+    AdminRiderVerificationSerializer,
+    AdminDeliverySerializer,
+)
+from .models import ActivityLog
 
+
+
+logger = logging.getLogger(__name__)
+
+
+# ============================================================
+# Dashboard Helpers
+# ============================================================
 
 def get_status_counts(queryset, field="status"):
     return list(
@@ -42,6 +61,10 @@ def get_revenue_by_currency(queryset):
         for item in results
     ]
 
+
+# ============================================================
+# Administration Dashboard
+# ============================================================
 
 class AdministrationDashboardView(GenericAPIView):
     permission_classes = [IsAuthenticated, IsSolidTrackAdmin]
@@ -131,6 +154,10 @@ class AdministrationDashboardView(GenericAPIView):
         )
 
 
+# ============================================================
+# User Management - Pagination
+# ============================================================
+
 class AdminUserPagination(PageNumberPagination):
     page_size = 20
     page_size_query_param = "page_size"
@@ -149,14 +176,16 @@ class AdminUserPagination(PageNumberPagination):
         })
 
 
+# ============================================================
+# User Management - List, Search and Filtering
+# ============================================================
+
 class AdminUserListView(GenericAPIView):
     permission_classes = [IsAuthenticated, IsSolidTrackAdmin]
     serializer_class = AdminUserSerializer
     pagination_class = AdminUserPagination
 
     def get_queryset(self):
-        from django.db.models import Q
-
         queryset = User.objects.all().order_by("-date_joined")
 
         search = self.request.query_params.get("search")
@@ -203,17 +232,836 @@ class AdminUserListView(GenericAPIView):
             },
         })
 
-        
+
+# ============================================================
+# User Management - User Details
+# ============================================================
+
 class AdminUserDetailView(GenericAPIView):
     permission_classes = [IsAuthenticated, IsSolidTrackAdmin]
     serializer_class = AdminUserSerializer
     queryset = User.objects.all()
 
     def get(self, request, user_id, *args, **kwargs):
-        user = get_object_or_404(self.get_queryset(), pk=user_id)
+        user = get_object_or_404(
+            self.get_queryset(),
+            pk=user_id,
+        )
 
         return Response({
             "success": True,
             "message": "User retrieved successfully.",
             "data": self.get_serializer(user).data,
+        })
+
+
+# ============================================================
+# Administration Activity Logging
+# ============================================================
+
+def log_admin_user_action(
+    request,
+    target,
+    action,
+    changes,
+):
+    """
+    Record administrator user-management actions.
+    """
+
+    try:
+        forwarded_for = request.META.get("HTTP_X_FORWARDED_FOR")
+
+        ip_address = (
+            forwarded_for.split(",")[0].strip()
+            if forwarded_for
+            else request.META.get("REMOTE_ADDR")
+        )
+
+        ActivityLog.objects.create(
+            actor=request.user,
+            action=action,
+            category="USER_MANAGEMENT",
+            target_entity_type="User",
+            target_entity_id=str(target.pk),
+            target_description=target.email,
+            changes=changes,
+            ip_address=ip_address,
+            response_status=status.HTTP_200_OK,
+            endpoint=request.path,
+            user_agent=request.META.get("HTTP_USER_AGENT", ""),
+        )
+
+    except Exception:
+        logger.exception(
+            "Failed to record administrator action: %s",
+            action,
+        )
+
+
+# ============================================================
+# User Management - Activate / Deactivate
+# ============================================================
+
+class AdminUserStatusView(GenericAPIView):
+    permission_classes = [IsAuthenticated, IsSolidTrackAdmin]
+    serializer_class = AdminUserStatusSerializer
+    queryset = User.objects.all()
+
+    def patch(self, request, user_id, *args, **kwargs):
+        target = get_object_or_404(
+            self.get_queryset(),
+            pk=user_id,
+        )
+
+        serializer = self.get_serializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+
+        new_status = serializer.validated_data["is_active"]
+
+        # Prevent administrators from deactivating themselves.
+        if target.pk == request.user.pk and not new_status:
+            return Response(
+                {
+                    "success": False,
+                    "message": "You cannot deactivate your own account.",
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        # Protect superuser accounts.
+        if target.is_superuser and not new_status:
+            return Response(
+                {
+                    "success": False,
+                    "message": (
+                        "A superuser account cannot be deactivated "
+                        "through this endpoint."
+                    ),
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        old_status = target.is_active
+
+        if old_status == new_status:
+            return Response({
+                "success": True,
+                "message": (
+                    "User account status is already set "
+                    "to the requested value."
+                ),
+                "data": AdminUserSerializer(target).data,
+            })
+
+        target.is_active = new_status
+        target.save(update_fields=["is_active"])
+
+        action = (
+            "User account activated"
+            if new_status
+            else "User account deactivated"
+        )
+
+        log_admin_user_action(
+            request=request,
+            target=target,
+            action=action,
+            changes=[
+                {
+                    "field": "is_active",
+                    "old_value": old_status,
+                    "new_value": new_status,
+                }
+            ],
+        )
+
+        return Response({
+            "success": True,
+            "message": action + " successfully.",
+            "data": AdminUserSerializer(target).data,
+        })
+
+
+# ============================================================
+# User Management - Change Role
+# ============================================================
+
+class AdminUserRoleView(GenericAPIView):
+    permission_classes = [IsAuthenticated, IsSolidTrackAdmin]
+    serializer_class = AdminUserRoleSerializer
+    queryset = User.objects.all()
+
+    def patch(self, request, user_id, *args, **kwargs):
+        target = get_object_or_404(
+            self.get_queryset(),
+            pk=user_id,
+        )
+
+        serializer = self.get_serializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+
+        new_role = serializer.validated_data["role"]
+
+        # Prevent administrators from changing their own role.
+        if target.pk == request.user.pk:
+            return Response(
+                {
+                    "success": False,
+                    "message": "You cannot change your own role.",
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        # Protect superuser accounts.
+        if target.is_superuser:
+            return Response(
+                {
+                    "success": False,
+                    "message": (
+                        "A superuser's role cannot be changed "
+                        "through this endpoint."
+                    ),
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        old_role = target.role
+
+        if old_role == new_role:
+            return Response({
+                "success": True,
+                "message": "User already has the requested role.",
+                "data": AdminUserSerializer(target).data,
+            })
+
+        target.role = new_role
+        target.save(update_fields=["role"])
+
+        log_admin_user_action(
+            request=request,
+            target=target,
+            action="User role changed",
+            changes=[
+                {
+                    "field": "role",
+                    "old_value": old_role,
+                    "new_value": new_role,
+                }
+            ],
+        )
+
+        return Response({
+            "success": True,
+            "message": "User role updated successfully.",
+            "data": AdminUserSerializer(target).data,
+        })
+
+
+# ============================================================
+# Vendor Management - Pagination
+# ============================================================
+
+class AdminVendorPagination(PageNumberPagination):
+    page_size = 20
+    page_size_query_param = "page_size"
+    max_page_size = 100
+
+    def get_paginated_response(self, data):
+        return Response({
+            "success": True,
+            "message": "Vendors retrieved successfully.",
+            "data": {
+                "count": self.page.paginator.count,
+                "next": self.get_next_link(),
+                "previous": self.get_previous_link(),
+                "results": data,
+            },
+        })
+
+
+# ============================================================
+# Vendor Management - List, Search and Filtering
+# ============================================================
+
+class AdminVendorListView(GenericAPIView):
+    permission_classes = [IsAuthenticated, IsSolidTrackAdmin]
+    serializer_class = AdminVendorSerializer
+    pagination_class = AdminVendorPagination
+
+    def get_queryset(self):
+        queryset = (
+            VendorProfile.objects
+            .select_related("user", "approved_by")
+            .all()
+            .order_by("-created_at")
+        )
+
+        search = self.request.query_params.get("search")
+        verification_status = (
+            self.request.query_params.get("verification_status")
+        )
+
+        if search:
+            queryset = queryset.filter(
+                Q(company_name__icontains=search)
+                | Q(business_registration_number__icontains=search)
+                | Q(tax_number__icontains=search)
+                | Q(user__email__icontains=search)
+                | Q(user__phone_number__icontains=search)
+            )
+
+        if verification_status:
+            queryset = queryset.filter(
+                verification_status=verification_status.upper()
+            )
+
+        return queryset
+
+    def get(self, request, *args, **kwargs):
+        queryset = self.get_queryset()
+        page = self.paginate_queryset(queryset)
+
+        if page is not None:
+            serializer = self.get_serializer(page, many=True)
+            return self.get_paginated_response(serializer.data)
+
+        serializer = self.get_serializer(queryset, many=True)
+
+        return Response({
+            "success": True,
+            "message": "Vendors retrieved successfully.",
+            "data": {
+                "count": len(serializer.data),
+                "results": serializer.data,
+            },
+        })
+
+
+# ============================================================
+# Vendor Management - Vendor Details
+# ============================================================
+
+class AdminVendorDetailView(GenericAPIView):
+    permission_classes = [IsAuthenticated, IsSolidTrackAdmin]
+    serializer_class = AdminVendorSerializer
+
+    def get(self, request, vendor_id, *args, **kwargs):
+        vendor = get_object_or_404(
+            VendorProfile.objects.select_related(
+                "user",
+                "approved_by",
+            ),
+            pk=vendor_id,
+        )
+
+        return Response({
+            "success": True,
+            "message": "Vendor retrieved successfully.",
+            "data": self.get_serializer(vendor).data,
+        })
+
+
+# ============================================================
+# Vendor Management - Audit Logging
+# ============================================================
+
+def log_admin_vendor_action(
+    request,
+    vendor,
+    action,
+    changes,
+):
+    try:
+        forwarded_for = request.META.get("HTTP_X_FORWARDED_FOR")
+
+        ip_address = (
+            forwarded_for.split(",")[0].strip()
+            if forwarded_for
+            else request.META.get("REMOTE_ADDR")
+        )
+
+        ActivityLog.objects.create(
+            actor=request.user,
+            action=action,
+            category="VENDOR_MANAGEMENT",
+            target_entity_type="VendorProfile",
+            target_entity_id=str(vendor.pk),
+            target_description=(
+                vendor.company_name
+                or vendor.user.email
+            ),
+            changes=changes,
+            ip_address=ip_address,
+            response_status=status.HTTP_200_OK,
+            endpoint=request.path,
+            user_agent=request.META.get("HTTP_USER_AGENT", ""),
+        )
+
+    except Exception:
+        logger.exception(
+            "Failed to record administrator vendor action: %s",
+            action,
+        )
+
+
+# ============================================================
+# Vendor Management - Approve / Reject
+# ============================================================
+
+class AdminVendorVerificationView(GenericAPIView):
+    permission_classes = [IsAuthenticated, IsSolidTrackAdmin]
+    serializer_class = AdminVendorVerificationSerializer
+
+    def patch(self, request, vendor_id, *args, **kwargs):
+        with transaction.atomic():
+            vendor = get_object_or_404(
+                VendorProfile.objects.select_for_update(of=("self",)).select_related(
+                    "user",
+                    "approved_by",
+                ),
+                pk=vendor_id,
+            )
+
+            serializer = self.get_serializer(
+                data=request.data,
+                context={"vendor": vendor},
+            )
+            serializer.is_valid(raise_exception=True)
+
+            new_status = serializer.validated_data[
+                "verification_status"
+            ]
+
+            rejection_reason = serializer.validated_data.get(
+                "rejection_reason",
+                "",
+            )
+
+            old_status = vendor.verification_status
+            old_reason = vendor.rejection_reason
+
+            if new_status == VendorProfile.VerificationStatus.APPROVED:
+                vendor.verification_status = (
+                    VendorProfile.VerificationStatus.APPROVED
+                )
+                vendor.approved_by = request.user
+                vendor.approved_at = timezone.now()
+                vendor.rejection_reason = ""
+
+            else:
+                vendor.verification_status = (
+                    VendorProfile.VerificationStatus.REJECTED
+                )
+                vendor.approved_by = None
+                vendor.approved_at = None
+                vendor.rejection_reason = rejection_reason
+
+            if (
+                old_status == vendor.verification_status
+                and old_reason == vendor.rejection_reason
+                and (
+                    new_status != VendorProfile.VerificationStatus.APPROVED
+                    or vendor.approved_by_id == request.user.pk
+                )
+            ):
+                return Response({
+                    "success": True,
+                    "message": (
+                        "Vendor already has the requested verification status."
+                    ),
+                    "data": AdminVendorSerializer(vendor).data,
+                })
+
+            vendor.save(
+                update_fields=[
+                    "verification_status",
+                    "approved_by",
+                    "approved_at",
+                    "rejection_reason",
+                    "updated_at",
+                ]
+            )
+
+            action = (
+                "Vendor approved"
+                if new_status == VendorProfile.VerificationStatus.APPROVED
+                else "Vendor rejected"
+            )
+
+            log_admin_vendor_action(
+                request=request,
+                vendor=vendor,
+                action=action,
+                changes=[
+                    {
+                        "field": "verification_status",
+                        "old_value": old_status,
+                        "new_value": new_status,
+                    },
+                    {
+                        "field": "rejection_reason",
+                        "old_value": old_reason,
+                        "new_value": vendor.rejection_reason,
+                    },
+                ],
+            )
+
+        return Response({
+            "success": True,
+            "message": action + " successfully.",
+            "data": AdminVendorSerializer(vendor).data,
+        })
+
+
+
+class AdminRiderPagination(PageNumberPagination):
+    page_size = 20
+    page_size_query_param = "page_size"
+    max_page_size = 100
+
+    def get_paginated_response(self, data):
+        return Response({
+            "success": True,
+            "message": "Riders retrieved successfully.",
+            "data": {
+                "count": self.page.paginator.count,
+                "next": self.get_next_link(),
+                "previous": self.get_previous_link(),
+                "results": data,
+            },
+        })
+
+
+def log_admin_rider_action(
+    request,
+    action,
+    rider,
+    changes=None,
+):
+    """
+    Record an administrative rider-management action.
+    Audit logging must not interrupt the main operation.
+    """
+    try:
+        ActivityLog.objects.create(
+            actor=request.user,
+            action=action,
+            category="RIDER_MANAGEMENT",
+            target_entity_type="RiderProfile",
+            target_entity_id=str(rider.pk),
+            target_description=rider.user.email,
+            changes=changes or [],
+            ip_address=request.META.get("REMOTE_ADDR"),
+            endpoint=request.path,
+            user_agent=request.META.get("HTTP_USER_AGENT", ""),
+        )
+    except Exception:
+        logging.exception(
+            "Failed to create rider administration activity log."
+        )
+
+
+class AdminRiderListView(GenericAPIView):
+    permission_classes = [IsAuthenticated, IsSolidTrackAdmin]
+    serializer_class = AdminRiderSerializer
+    pagination_class = AdminRiderPagination
+
+    def get_queryset(self):
+        queryset = RiderProfile.objects.select_related(
+            "user",
+            "approved_by",
+            "user__location",
+            "user__rider_statistics",
+        ).order_by("-created_at")
+
+        params = self.request.query_params
+
+        search = params.get("search")
+        if search:
+            queryset = queryset.filter(
+                Q(user__email__icontains=search)
+                | Q(user__phone_number__icontains=search)
+                | Q(user__first_name__icontains=search)
+                | Q(user__last_name__icontains=search)
+                | Q(vehicle_plate_number__icontains=search)
+                | Q(nin__icontains=search)
+            )
+
+        verification_status = params.get("verification_status")
+        if verification_status:
+            queryset = queryset.filter(
+                verification_status=verification_status.upper()
+            )
+
+        vehicle_type = params.get("vehicle_type")
+        if vehicle_type:
+            queryset = queryset.filter(
+                vehicle_type=vehicle_type.upper()
+            )
+
+        is_online = params.get("is_online")
+        if is_online is not None:
+            if is_online.lower() in ("true", "1", "yes"):
+                queryset = queryset.filter(is_online=True)
+            elif is_online.lower() in ("false", "0", "no"):
+                queryset = queryset.filter(is_online=False)
+
+        is_available = params.get("is_available")
+        if is_available is not None:
+            if is_available.lower() in ("true", "1", "yes"):
+                queryset = queryset.filter(is_available=True)
+            elif is_available.lower() in ("false", "0", "no"):
+                queryset = queryset.filter(is_available=False)
+
+        return queryset
+
+    def get(self, request, *args, **kwargs):
+        queryset = self.get_queryset()
+        page = self.paginate_queryset(queryset)
+
+        if page is not None:
+            serializer = self.get_serializer(page, many=True)
+            return self.get_paginated_response(serializer.data)
+
+        serializer = self.get_serializer(queryset, many=True)
+
+        return Response({
+            "success": True,
+            "message": "Riders retrieved successfully.",
+            "data": serializer.data,
+        })
+
+
+class AdminRiderDetailView(GenericAPIView):
+    permission_classes = [IsAuthenticated, IsSolidTrackAdmin]
+    serializer_class = AdminRiderSerializer
+
+    def get(self, request, rider_id, *args, **kwargs):
+        rider = get_object_or_404(
+            RiderProfile.objects.select_related(
+                "user",
+                "approved_by",
+                "user__location",
+                "user__rider_statistics",
+            ),
+            pk=rider_id,
+        )
+
+        serializer = self.get_serializer(rider)
+
+        return Response({
+            "success": True,
+            "message": "Rider retrieved successfully.",
+            "data": serializer.data,
+        })
+
+
+class AdminRiderVerificationView(GenericAPIView):
+    permission_classes = [IsAuthenticated, IsSolidTrackAdmin]
+    serializer_class = AdminRiderVerificationSerializer
+
+    def patch(self, request, rider_id, *args, **kwargs):
+        serializer = self.get_serializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+
+        verification_status = serializer.validated_data[
+            "verification_status"
+        ]
+        rejection_reason = serializer.validated_data.get(
+            "rejection_reason",
+            "",
+        )
+
+        with transaction.atomic():
+            rider = get_object_or_404(
+                RiderProfile.objects.select_related(
+                    "user",
+                    "approved_by",
+                ).select_for_update(of=("self",)),
+                pk=rider_id,
+            )
+
+            old_status = rider.verification_status
+            old_rejection_reason = rider.rejection_reason
+
+            if verification_status == "APPROVED":
+                rider.verification_status = (
+                    RiderProfile.VerificationStatus.APPROVED
+                )
+                rider.approved_by = request.user
+                rider.approved_at = timezone.now()
+                rider.rejection_reason = ""
+
+            else:
+                rider.verification_status = (
+                    RiderProfile.VerificationStatus.REJECTED
+                )
+                rider.approved_by = None
+                rider.approved_at = None
+                rider.rejection_reason = rejection_reason
+
+            rider.save(
+                update_fields=[
+                    "verification_status",
+                    "approved_by",
+                    "approved_at",
+                    "rejection_reason",
+                    "updated_at",
+                ]
+            )
+
+            log_admin_rider_action(
+                request=request,
+                action=(
+                    "Approved rider registration"
+                    if verification_status == "APPROVED"
+                    else "Rejected rider registration"
+                ),
+                rider=rider,
+                changes=[
+                    {
+                        "field": "verification_status",
+                        "old": old_status,
+                        "new": rider.verification_status,
+                    },
+                    {
+                        "field": "rejection_reason",
+                        "old": old_rejection_reason,
+                        "new": rider.rejection_reason,
+                    },
+                ],
+            )
+
+        response_serializer = AdminRiderSerializer(
+            rider,
+            context=self.get_serializer_context(),
+        )
+
+        return Response({
+            "success": True,
+            "message": (
+                "Rider registration approved successfully."
+                if verification_status == "APPROVED"
+                else "Rider registration rejected successfully."
+            ),
+            "data": response_serializer.data,
+        }, status=status.HTTP_200_OK)
+
+
+class AdminDeliveryPagination(PageNumberPagination):
+    page_size = 20
+    page_size_query_param = "page_size"
+    max_page_size = 100
+
+    def get_paginated_response(self, data):
+        return Response({
+            "success": True,
+            "message": "Deliveries retrieved successfully.",
+            "data": {
+                "count": self.page.paginator.count,
+                "next": self.get_next_link(),
+                "previous": self.get_previous_link(),
+                "results": data,
+            },
+        })
+
+
+class AdminDeliveryListView(GenericAPIView):
+    permission_classes = [IsAuthenticated, IsSolidTrackAdmin]
+    serializer_class = AdminDeliverySerializer
+    pagination_class = AdminDeliveryPagination
+
+    def get_queryset(self):
+        queryset = Delivery.objects.select_related(
+            "customer",
+            "vendor",
+            "pickup_store",
+            "fulfillment",
+        ).order_by("-created_at")
+
+        params = self.request.query_params
+
+        search = params.get("search")
+        if search:
+            queryset = queryset.filter(
+                Q(tracking_number__icontains=search)
+                | Q(customer__email__icontains=search)
+                | Q(customer__phone_number__icontains=search)
+                | Q(vendor__company_name__icontains=search)
+                | Q(pickup_store_name__icontains=search)
+            )
+
+        delivery_status = params.get("status")
+        if delivery_status:
+            queryset = queryset.filter(
+                status=delivery_status.upper()
+            )
+
+        payment_status = params.get("payment_status")
+        if payment_status:
+            queryset = queryset.filter(
+                payment_status=payment_status.upper()
+            )
+
+        delivery_type = params.get("delivery_type")
+        if delivery_type:
+            queryset = queryset.filter(
+                delivery_type=delivery_type.upper()
+            )
+
+        vehicle_type = params.get("vehicle_type")
+        if vehicle_type:
+            queryset = queryset.filter(
+                vehicle_type=vehicle_type.upper()
+            )
+
+        vendor_id = params.get("vendor_id")
+        if vendor_id:
+            queryset = queryset.filter(vendor_id=vendor_id)
+
+        customer_id = params.get("customer_id")
+        if customer_id:
+            queryset = queryset.filter(customer_id=customer_id)
+
+        return queryset
+
+    def get(self, request, *args, **kwargs):
+        queryset = self.get_queryset()
+        page = self.paginate_queryset(queryset)
+
+        if page is not None:
+            serializer = self.get_serializer(page, many=True)
+            return self.get_paginated_response(serializer.data)
+
+        serializer = self.get_serializer(queryset, many=True)
+
+        return Response({
+            "success": True,
+            "message": "Deliveries retrieved successfully.",
+            "data": serializer.data,
+        })
+
+
+class AdminDeliveryDetailView(GenericAPIView):
+    permission_classes = [IsAuthenticated, IsSolidTrackAdmin]
+    serializer_class = AdminDeliverySerializer
+
+    def get(self, request, delivery_id, *args, **kwargs):
+        delivery = get_object_or_404(
+            Delivery.objects.select_related(
+                "customer",
+                "vendor",
+                "pickup_store",
+                "fulfillment",
+            ),
+            pk=delivery_id,
+        )
+
+        serializer = self.get_serializer(delivery)
+
+        return Response({
+            "success": True,
+            "message": "Delivery retrieved successfully.",
+            "data": serializer.data,
         })
