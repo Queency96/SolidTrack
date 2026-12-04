@@ -26,6 +26,7 @@ from .serializers import (
     AdminRiderSerializer,
     AdminRiderVerificationSerializer,
     AdminDeliverySerializer,
+    AdminOrderPaymentSerializer,
 )
 from .models import ActivityLog
 
@@ -1063,5 +1064,132 @@ class AdminDeliveryDetailView(GenericAPIView):
         return Response({
             "success": True,
             "message": "Delivery retrieved successfully.",
+            "data": serializer.data,
+        })
+
+
+
+class AdminPaymentPagination(PageNumberPagination):
+    page_size = 20
+    page_size_query_param = "page_size"
+    max_page_size = 100
+
+    def get_paginated_response(self, data):
+        return Response({
+            "success": True,
+            "message": "Payments retrieved successfully.",
+            "data": {
+                "count": self.page.paginator.count,
+                "next": self.get_next_link(),
+                "previous": self.get_previous_link(),
+                "results": data,
+            },
+        })
+
+
+class AdminPaymentListView(GenericAPIView):
+    permission_classes = [IsAuthenticated, IsSolidTrackAdmin]
+    serializer_class = AdminOrderPaymentSerializer
+    pagination_class = AdminPaymentPagination
+
+    def get_queryset(self):
+        queryset = OrderPayment.objects.select_related(
+            "order",
+            "user",
+        ).order_by("-created_at")
+
+        params = self.request.query_params
+
+        search = params.get("search")
+        if search:
+            queryset = queryset.filter(
+                Q(reference__icontains=search)
+                | Q(provider_reference__icontains=search)
+                | Q(order__order_number__icontains=search)
+                | Q(user__email__icontains=search)
+                | Q(user__phone_number__icontains=search)
+            )
+
+        payment_status = params.get("status")
+        if payment_status:
+            queryset = queryset.filter(
+                status=payment_status.upper(),
+            )
+
+        payment_method = params.get("payment_method")
+        if payment_method:
+            queryset = queryset.filter(
+                payment_method=payment_method.upper(),
+            )
+
+        provider = params.get("provider")
+        if provider:
+            queryset = queryset.filter(
+                provider=provider.upper(),
+            )
+
+        currency = params.get("currency")
+        if currency:
+            queryset = queryset.filter(
+                currency=currency.upper(),
+            )
+
+        order_id = params.get("order_id")
+        if order_id:
+            queryset = queryset.filter(
+                order_id=order_id,
+            )
+
+        user_id = params.get("user_id")
+        if user_id:
+            queryset = queryset.filter(
+                user_id=user_id,
+            )
+
+        return queryset
+
+    def get(self, request, *args, **kwargs):
+        queryset = self.get_queryset()
+        page = self.paginate_queryset(queryset)
+
+        if page is not None:
+            serializer = self.get_serializer(
+                page,
+                many=True,
+            )
+            return self.get_paginated_response(
+                serializer.data,
+            )
+
+        serializer = self.get_serializer(
+            queryset,
+            many=True,
+        )
+
+        return Response({
+            "success": True,
+            "message": "Payments retrieved successfully.",
+            "data": serializer.data,
+        })
+
+
+class AdminPaymentDetailView(GenericAPIView):
+    permission_classes = [IsAuthenticated, IsSolidTrackAdmin]
+    serializer_class = AdminOrderPaymentSerializer
+
+    def get(self, request, payment_id, *args, **kwargs):
+        payment = get_object_or_404(
+            OrderPayment.objects.select_related(
+                "order",
+                "user",
+            ),
+            pk=payment_id,
+        )
+
+        serializer = self.get_serializer(payment)
+
+        return Response({
+            "success": True,
+            "message": "Payment retrieved successfully.",
             "data": serializer.data,
         })

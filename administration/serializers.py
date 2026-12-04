@@ -4,6 +4,7 @@ from riders.models import RiderProfile
 from accounts.models import User
 from vendors.models import VendorProfile
 from deliveries.models import Delivery
+from order.models import OrderPayment
 
 
 class AdminUserSerializer(serializers.ModelSerializer):
@@ -363,6 +364,52 @@ class AdminDeliverySerializer(serializers.ModelSerializer):
             "delivered_at",
             "cancelled_at",
             "failed_at",
+            "created_at",
+            "updated_at",
+        ]
+        read_only_fields = fields
+    
+
+
+
+class AdminOrderPaymentSerializer(serializers.ModelSerializer):
+    """
+    Read-only payment transaction representation for administrators.
+    """
+
+    customer_email = serializers.EmailField(
+        source="user.email",
+        read_only=True,
+    )
+    customer_phone = serializers.CharField(
+        source="user.phone_number",
+        read_only=True,
+    )
+    order_number = serializers.CharField(
+        source="order.order_number",
+        read_only=True,
+    )
+
+    class Meta:
+        model = OrderPayment
+        fields = [
+            "id",
+            "order",
+            "order_number",
+            "user",
+            "customer_email",
+            "customer_phone",
+            "payment_method",
+            "provider",
+            "status",
+            "amount",
+            "currency",
+            "reference",
+            "provider_reference",
+            "gateway_response",
+            "failure_reason",
+            "paid_at",
+            "refunded_at",
             "created_at",
             "updated_at",
         ]

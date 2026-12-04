@@ -1,4 +1,5 @@
 import uuid
+from django.utils import timezone
 from decimal import Decimal
 from accounts.models import User
 from rest_framework import status
@@ -8,9 +9,12 @@ from django.test import TestCase
 from rest_framework.test import APIClient
 from vendors.models import VendorProfile
 from riders.models import RiderProfile
-from order.models import Order, OrderFulfillment
+from order.models import Order, OrderFulfillment, OrderPayment
 from vendors.models import VendorStore
 from deliveries.models import Delivery
+from datetime import timedelta
+from promotions.models import Coupon, CouponRedemption
+
 
 
 
@@ -983,4 +987,571 @@ class AdministrationDeliveryManagementTests(TestCase):
         self.assertEqual(
             response.data["data"]["count"],
             1,
+        )
+
+
+
+
+class AdministrationPaymentManagementTests(TestCase):
+    def setUp(self):
+        self.client = APIClient()
+
+        self.admin = User.objects.create_user(
+            email="payment-admin@example.com",
+            phone_number="08044444441",
+            password="TestPassword123!",
+            role="ADMIN",
+        )
+
+        self.customer = User.objects.create_user(
+            email="payment-customer@example.com",
+            phone_number="08044444442",
+            password="TestPassword123!",
+            role="CUSTOMER",
+        )
+
+        self.order = Order.objects.create(
+            customer=self.customer,
+            order_number="ST-PAYMENT-TEST-001",
+        )
+
+        self.pending_payment = OrderPayment.objects.create(
+            order=self.order,
+            user=self.customer,
+            payment_method=OrderPayment.PaymentMethod.CARD,
+            provider=OrderPayment.PaymentProvider.PAYSTACK,
+            status=OrderPayment.PaymentStatus.PENDING,
+            amount=Decimal("1000.00"),
+            currency="NGN",
+            provider_reference="PAYSTACK-PENDING-001",
+        )
+
+        self.successful_payment = OrderPayment.objects.create(
+            order=self.order,
+            user=self.customer,
+            payment_method=OrderPayment.PaymentMethod.WALLET,
+            provider=OrderPayment.PaymentProvider.WALLET,
+            status=OrderPayment.PaymentStatus.SUCCESSFUL,
+            amount=Decimal("2000.00"),
+            currency="NGN",
+            provider_reference="WALLET-SUCCESS-001",
+            paid_at=timezone.now(),
+        )
+
+    def authenticate_as(self, user):
+        self.client.force_authenticate(user=user)
+
+    def test_admin_can_list_payments(self):
+        self.authenticate_as(self.admin)
+
+        response = self.client.get(
+            "/administration/payments/",
+        )
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_200_OK,
+        )
+        self.assertTrue(response.data["success"])
+        self.assertEqual(
+            response.data["data"]["count"],
+            2,
+        )
+
+    def test_unauthenticated_user_cannot_list_payments(self):
+        response = self.client.get(
+            "/administration/payments/",
+        )
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_401_UNAUTHORIZED,
+        )
+
+    def test_non_admin_cannot_list_payments(self):
+        self.authenticate_as(self.customer)
+
+        response = self.client.get(
+            "/administration/payments/",
+        )
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_403_FORBIDDEN,
+        )
+
+    def test_admin_can_retrieve_payment_detail(self):
+        self.authenticate_as(self.admin)
+
+        response = self.client.get(
+            f"/administration/payments/{self.pending_payment.id}/",
+        )
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_200_OK,
+        )
+        self.assertTrue(response.data["success"])
+        self.assertEqual(
+            str(response.data["data"]["id"]),
+            str(self.pending_payment.id),
+        )
+
+    def test_missing_payment_returns_404(self):
+        self.authenticate_as(self.admin)
+
+        response = self.client.get(
+            f"/administration/payments/{uuid.uuid4()}/",
+        )
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_404_NOT_FOUND,
+        )
+
+    def test_payment_list_can_filter_by_status(self):
+        self.authenticate_as(self.admin)
+
+        response = self.client.get(
+            "/administration/payments/",
+            {"status": "SUCCESSFUL"},
+        )
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_200_OK,
+        )
+        self.assertEqual(
+            response.data["data"]["count"],
+            1,
+        )
+
+    def test_payment_list_can_filter_by_provider(self):
+        self.authenticate_as(self.admin)
+
+        response = self.client.get(
+            "/administration/payments/",
+            {"provider": "PAYSTACK"},
+        )
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_200_OK,
+        )
+        self.assertEqual(
+            response.data["data"]["count"],
+            1,
+        )
+
+    def test_payment_list_can_filter_by_payment_method(self):
+        self.authenticate_as(self.admin)
+
+        response = self.client.get(
+            "/administration/payments/",
+            {"payment_method": "WALLET"},
+        )
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_200_OK,
+        )
+        self.assertEqual(
+            response.data["data"]["count"],
+            1,
+        )
+
+    def test_payment_list_can_filter_by_currency(self):
+        self.authenticate_as(self.admin)
+
+        response = self.client.get(
+            "/administration/payments/",
+            {"currency": "NGN"},
+        )
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_200_OK,
+        )
+        self.assertEqual(
+            response.data["data"]["count"],
+            2,
+        )
+
+    def test_payment_list_can_filter_by_order(self):
+        self.authenticate_as(self.admin)
+
+        response = self.client.get(
+            "/administration/payments/",
+            {"order_id": str(self.order.id)},
+        )
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_200_OK,
+        )
+        self.assertEqual(
+            response.data["data"]["count"],
+            2,
+        )
+
+    def test_payment_list_can_filter_by_user(self):
+        self.authenticate_as(self.admin)
+
+        response = self.client.get(
+            "/administration/payments/",
+            {"user_id": str(self.customer.id)},
+        )
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_200_OK,
+        )
+        self.assertEqual(
+            response.data["data"]["count"],
+            2,
+        )
+
+    def test_payment_list_can_search_by_order_number(self):
+        self.authenticate_as(self.admin)
+
+        response = self.client.get(
+            "/administration/payments/",
+            {"search": self.order.order_number},
+        )
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_200_OK,
+        )
+        self.assertEqual(
+            response.data["data"]["count"],
+            2,
+        )
+
+    def test_payment_list_can_search_by_customer_email(self):
+        self.authenticate_as(self.admin)
+
+        response = self.client.get(
+            "/administration/payments/",
+            {"search": self.customer.email},
+        )
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_200_OK,
+        )
+        self.assertEqual(
+            response.data["data"]["count"],
+            2,
+        )
+
+    def test_payment_list_can_search_by_provider_reference(self):
+        self.authenticate_as(self.admin)
+
+        response = self.client.get(
+            "/administration/payments/",
+            {"search": "PAYSTACK-PENDING-001"},
+        )
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_200_OK,
+        )
+        self.assertEqual(
+            response.data["data"]["count"],
+            1,
+        )
+
+
+
+
+class AdministrationCouponManagementTests(TestCase):
+    def setUp(self):
+        self.client = APIClient()
+
+        self.admin = User.objects.create_user(
+            email="coupon-admin@example.com",
+            phone_number="08044444551",
+            password="TestPassword123!",
+            role="ADMIN",
+        )
+
+        self.customer = User.objects.create_user(
+            email="coupon-customer@example.com",
+            phone_number="08044444552",
+            password="TestPassword123!",
+            role="CUSTOMER",
+        )
+
+        self.order = Order.objects.create(
+            customer=self.customer,
+            order_number="ST-COUPON-TEST-001",
+        )
+
+        self.now = timezone.now()
+
+        self.coupon = Coupon.objects.create(
+            code="WELCOME10",
+            name="Welcome Discount",
+            description="10 percent welcome discount",
+            discount_type=Coupon.DiscountType.PERCENTAGE,
+            discount_value=10,
+            currency="NGN",
+            minimum_order_amount=1000,
+            starts_at=self.now - timedelta(days=1),
+            expires_at=self.now + timedelta(days=30),
+            usage_limit=100,
+            usage_limit_per_customer=1,
+        )
+
+        self.coupons_url = "/administration/coupons/"
+        self.redemptions_url = "/administration/coupon-redemptions/"
+
+        self.client.force_authenticate(user=self.admin)
+
+    def create_redemption(self):
+        return CouponRedemption.objects.create(
+            coupon=self.coupon,
+            order=self.order,
+            customer=self.customer,
+            discount_amount=100,
+            currency="NGN",
+        )
+
+    def test_admin_can_list_coupons(self):
+        response = self.client.get(self.coupons_url)
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.data["count"], 1)
+        self.assertEqual(
+            response.data["results"]["data"][0]["code"],
+            "WELCOME10",
+        )
+
+    def test_unauthenticated_user_cannot_list_coupons(self):
+        self.client.force_authenticate(user=None)
+
+        response = self.client.get(self.coupons_url)
+
+        self.assertEqual(response.status_code, status.HTTP_401_UNAUTHORIZED)
+
+    def test_customer_cannot_list_coupons(self):
+        self.client.force_authenticate(user=self.customer)
+
+        response = self.client.get(self.coupons_url)
+
+        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+
+    def test_admin_can_create_coupon(self):
+        payload = {
+            "code": "  NEWUSER20 ",
+            "name": "New User Discount",
+            "description": "Welcome offer",
+            "discount_type": "PERCENTAGE",
+            "discount_value": "20.00",
+            "currency": "NGN",
+            "minimum_order_amount": "2000.00",
+            "starts_at": (self.now - timedelta(hours=1)).isoformat(),
+            "expires_at": (self.now + timedelta(days=10)).isoformat(),
+            "usage_limit": 50,
+            "usage_limit_per_customer": 1,
+            "is_active": True,
+        }
+
+        response = self.client.post(
+            self.coupons_url,
+            payload,
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+
+        coupon = Coupon.objects.get(code="NEWUSER20")
+
+        self.assertEqual(coupon.created_by, self.admin)
+        self.assertEqual(coupon.updated_by, self.admin)
+        self.assertTrue(
+            ActivityLog.objects.filter(
+                actor=self.admin,
+                category="PROMOTION_MANAGEMENT",
+                target_entity_id=str(coupon.pk),
+            ).exists()
+        )
+
+    def test_admin_cannot_create_duplicate_coupon_code(self):
+        payload = {
+            "code": "WELCOME10",
+            "name": "Duplicate Coupon",
+            "discount_type": "PERCENTAGE",
+            "discount_value": "15.00",
+            "currency": "NGN",
+            "starts_at": (self.now - timedelta(hours=1)).isoformat(),
+            "expires_at": (self.now + timedelta(days=10)).isoformat(),
+        }
+
+        response = self.client.post(
+            self.coupons_url,
+            payload,
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+
+    def test_admin_can_filter_coupons_by_discount_type(self):
+        response = self.client.get(
+            self.coupons_url,
+            {"discount_type": "PERCENTAGE"},
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.data["count"], 1)
+
+    def test_admin_can_filter_coupons_by_active_status(self):
+        self.coupon.is_active = False
+        self.coupon.save(update_fields=["is_active"])
+
+        response = self.client.get(
+            self.coupons_url,
+            {"is_active": "false"},
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.data["count"], 1)
+
+    def test_admin_can_search_coupons(self):
+        response = self.client.get(
+            self.coupons_url,
+            {"search": "WELCOME10"},
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.data["count"], 1)
+
+    def test_admin_can_filter_currently_valid_coupons(self):
+        response = self.client.get(
+            self.coupons_url,
+            {"validity": "currently_valid"},
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.data["count"], 1)
+
+    def test_admin_can_retrieve_coupon(self):
+        response = self.client.get(
+            f"{self.coupons_url}{self.coupon.pk}/"
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.data["data"]["code"], "WELCOME10")
+
+    def test_missing_coupon_returns_404(self):
+        response = self.client.get(
+            f"{self.coupons_url}999999/"
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)
+
+    def test_admin_can_update_and_deactivate_coupon(self):
+        response = self.client.patch(
+            f"{self.coupons_url}{self.coupon.pk}/",
+            {
+                "is_active": False,
+                "name": "Updated Welcome Discount",
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+
+        self.coupon.refresh_from_db()
+
+        self.assertFalse(self.coupon.is_active)
+        self.assertEqual(self.coupon.name, "Updated Welcome Discount")
+        self.assertEqual(self.coupon.updated_by, self.admin)
+
+        self.assertTrue(
+            ActivityLog.objects.filter(
+                actor=self.admin,
+                category="PROMOTION_MANAGEMENT",
+                target_entity_id=str(self.coupon.pk),
+                action="Updated coupon",
+            ).exists()
+        )
+
+    def test_admin_cannot_set_percentage_discount_above_100(self):
+        response = self.client.patch(
+            f"{self.coupons_url}{self.coupon.pk}/",
+            {"discount_value": "150.00"},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+
+    def test_admin_cannot_set_expiry_before_start_date(self):
+        response = self.client.patch(
+            f"{self.coupons_url}{self.coupon.pk}/",
+            {
+                "expires_at": (
+                    self.now - timedelta(days=2)
+                ).isoformat(),
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+
+    def test_admin_can_list_coupon_redemptions(self):
+        self.create_redemption()
+
+        response = self.client.get(self.redemptions_url)
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.data["count"], 1)
+        self.assertEqual(
+            response.data["results"]["data"][0]["coupon_code"],
+            "WELCOME10",
+        )
+
+    def test_admin_can_filter_redemptions_by_coupon(self):
+        self.create_redemption()
+
+        response = self.client.get(
+            self.redemptions_url,
+            {"coupon_id": self.coupon.pk},
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.data["count"], 1)
+
+    def test_admin_can_retrieve_coupon_redemption(self):
+        redemption = self.create_redemption()
+
+        response = self.client.get(
+            f"{self.redemptions_url}{redemption.pk}/"
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(
+            response.data["data"]["coupon_code"],
+            "WELCOME10",
+        )
+
+    def test_coupon_redemptions_are_read_only(self):
+        redemption = self.create_redemption()
+
+        response = self.client.patch(
+            f"{self.redemptions_url}{redemption.pk}/",
+            {"status": "REVERSED"},
+            format="json",
+        )
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_405_METHOD_NOT_ALLOWED,
+        )
+
+        redemption.refresh_from_db()
+        self.assertEqual(
+            redemption.status,
+            CouponRedemption.Status.APPLIED,
         )
