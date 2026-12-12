@@ -1,5 +1,5 @@
 from collections import defaultdict
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_UP
 
 import uuid
 
@@ -22,6 +22,7 @@ from wallet.service.wallet_service import (
     InsufficientBalance,
     WalletService,
 )
+from promotions.models import Coupon, CouponRedemption
 
 
 class CheckoutService:
@@ -120,6 +121,22 @@ class CheckoutService:
             cart_items=locked_items,
         )
 
+        # Lock and validate the coupon before checking its usage
+        # limits. The row lock serializes concurrent checkouts
+        # attempting to redeem the same coupon.
+        locked_coupon = cls._lock_and_validate_coupon(
+            coupon=coupon,
+            customer=customer,
+            subtotal=subtotal,
+        )
+
+        coupon_discount_amount = Decimal("0.00")
+        if locked_coupon is not None:
+            coupon_discount_amount = cls._calculate_coupon_discount(
+                coupon=locked_coupon,
+                subtotal=subtotal,
+            )
+
         delivery_address = cls._normalize_address(
             address=shipping_address,
             customer=customer,
@@ -133,14 +150,41 @@ class CheckoutService:
             vehicle_type=vehicle_type,
             insurance=insurance,
             declared_value=declared_value,
-            coupon=coupon,
+            # Promotional coupons apply to product subtotal and
+            # are kept separate from delivery-pricing discounts.
+            coupon=None,
+        )
+
+        delivery_discount_amount = pricing["discount_amount"]
+        discount_amount = (
+            delivery_discount_amount + coupon_discount_amount
+        ).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+
+        cls._allocate_coupon_discount(
+            pricing_by_store=pricing["by_store"],
+            cart_items=locked_items,
+            discount_amount=coupon_discount_amount,
+        )
+
+        tax_amount = cls._calculate_tax(
+            subtotal=subtotal,
+            delivery_fee=pricing["delivery_fee"],
+            service_fee=pricing["service_fee"],
+            insurance_fee=pricing["insurance_fee"],
+            discount_amount=discount_amount,
+        )
+
+        pricing["delivery_discount_amount"] = delivery_discount_amount
+        pricing["coupon_discount_amount"] = coupon_discount_amount
+        pricing["discount_amount"] = discount_amount
+        pricing["tax_amount"] = tax_amount
+        pricing["coupon_code"] = (
+            locked_coupon.code if locked_coupon is not None else None
         )
 
         delivery_fee = pricing["delivery_fee"]
         service_fee = pricing["service_fee"]
         insurance_fee = pricing["insurance_fee"]
-        discount_amount = pricing["discount_amount"]
-        tax_amount = pricing["tax_amount"]
 
         total_amount = cls._calculate_total(
             subtotal=subtotal,
@@ -167,6 +211,16 @@ class CheckoutService:
             currency="NGN",
             customer_note=(customer_note or ""),
         )
+
+        if locked_coupon is not None:
+            CouponRedemption.objects.create(
+                coupon=locked_coupon,
+                order=order,
+                customer=customer,
+                discount_amount=coupon_discount_amount,
+                currency=order.currency,
+                status=CouponRedemption.Status.APPLIED,
+            )
 
         order_items = cls._create_order_items(
             order=order,
@@ -662,6 +716,166 @@ class CheckoutService:
         return subtotal.quantize(Decimal("0.01"))
 
     # ==================================================
+    # Promotional Coupons
+    # ==================================================
+
+    @classmethod
+    def _lock_and_validate_coupon(cls, *, coupon, customer, subtotal):
+        """Lock a coupon and validate its eligibility and usage limits."""
+        if coupon in (None, ""):
+            return None
+
+        if isinstance(coupon, Coupon):
+            coupon_lookup = {"pk": coupon.pk}
+        elif isinstance(coupon, str):
+            code = coupon.strip().upper()
+            if not code:
+                return None
+            coupon_lookup = {"code": code}
+        else:
+            # Accept API/service objects that expose a coupon code,
+            # while rejecting arbitrary objects without a stable key.
+            code = str(getattr(coupon, "code", "") or "").strip().upper()
+            if not code:
+                raise ValueError("Invalid coupon.")
+            coupon_lookup = {"code": code}
+
+        locked_coupon = (
+            Coupon.objects.select_for_update(of=("self",))
+            .filter(**coupon_lookup)
+            .first()
+        )
+        if locked_coupon is None:
+            raise ValueError("The coupon code is invalid.")
+
+        now = timezone.now()
+        if not locked_coupon.is_active:
+            raise ValueError("This coupon is no longer active.")
+        if now < locked_coupon.starts_at:
+            raise ValueError("This coupon is not active yet.")
+        if now >= locked_coupon.expires_at:
+            raise ValueError("This coupon has expired.")
+        if locked_coupon.currency != "NGN":
+            raise ValueError("This coupon is not valid for NGN orders.")
+        if subtotal < locked_coupon.minimum_order_amount:
+            raise ValueError(
+                "The order subtotal does not meet this coupon's minimum amount."
+            )
+
+        applied_redemptions = CouponRedemption.objects.filter(
+            coupon=locked_coupon,
+            status=CouponRedemption.Status.APPLIED,
+        )
+        if (
+            locked_coupon.usage_limit is not None
+            and applied_redemptions.count() >= locked_coupon.usage_limit
+        ):
+            raise ValueError("This coupon has reached its usage limit.")
+
+        customer_redemptions = applied_redemptions.filter(
+            customer=customer,
+        )
+        if (
+            locked_coupon.usage_limit_per_customer is not None
+            and customer_redemptions.count()
+            >= locked_coupon.usage_limit_per_customer
+        ):
+            raise ValueError(
+                "You have reached the usage limit for this coupon."
+            )
+
+        return locked_coupon
+
+    @staticmethod
+    def _calculate_coupon_discount(*, coupon, subtotal):
+        """Calculate a coupon discount against the product subtotal."""
+        if coupon.discount_type == Coupon.DiscountType.PERCENTAGE:
+            discount = (
+                subtotal * coupon.discount_value / Decimal("100")
+            )
+        elif coupon.discount_type == Coupon.DiscountType.FIXED_AMOUNT:
+            discount = coupon.discount_value
+        else:
+            raise ValueError("This coupon has an unsupported discount type.")
+
+        if coupon.maximum_discount_amount is not None:
+            discount = min(discount, coupon.maximum_discount_amount)
+
+        discount = min(discount, subtotal).quantize(
+            Decimal("0.01"),
+            rounding=ROUND_HALF_UP,
+        )
+        if discount <= Decimal("0.00"):
+            raise ValueError("This coupon does not provide a valid discount.")
+
+        return discount
+
+    @staticmethod
+    def _allocate_coupon_discount(
+        *,
+        pricing_by_store,
+        cart_items,
+        discount_amount,
+    ):
+        """Allocate the product coupon proportionally across stores."""
+        discount_amount = Decimal(str(discount_amount)).quantize(
+            Decimal("0.01"),
+            rounding=ROUND_HALF_UP,
+        )
+
+        store_subtotals = defaultdict(lambda: Decimal("0.00"))
+        for item in cart_items:
+            store_id = item.product.store_id
+            store_subtotals[store_id] += (
+                item.unit_price * Decimal(item.quantity)
+            ).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+
+        for store_id, store_pricing in pricing_by_store.items():
+            store_pricing["coupon_discount_amount"] = Decimal("0.00")
+
+        if discount_amount <= Decimal("0.00"):
+            return
+
+        total_subtotal = sum(
+            store_subtotals.values(),
+            Decimal("0.00"),
+        )
+        if total_subtotal <= Decimal("0.00"):
+            raise ValueError("A coupon cannot be applied to an empty subtotal.")
+
+        store_ids = list(pricing_by_store.keys())
+        remaining_discount = discount_amount
+
+        for index, store_id in enumerate(store_ids):
+            if store_id not in store_subtotals:
+                continue
+
+            if index == len(store_ids) - 1:
+                allocation = remaining_discount
+            else:
+                allocation = (
+                    discount_amount
+                    * store_subtotals[store_id]
+                    / total_subtotal
+                ).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+                allocation = min(allocation, remaining_discount)
+
+            allocation = max(Decimal("0.00"), allocation).quantize(
+                Decimal("0.01"),
+                rounding=ROUND_HALF_UP,
+            )
+            pricing_by_store[store_id]["coupon_discount_amount"] = allocation
+            pricing_by_store[store_id]["total"] = (
+                pricing_by_store[store_id]["total"] - allocation
+            ).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+            remaining_discount -= allocation
+
+        # If an unexpected store-key mismatch leaves a remainder, fail
+        # rather than silently persisting an order/fulfillment mismatch.
+        if remaining_discount != Decimal("0.00"):
+            raise ValueError("Unable to allocate the coupon discount across stores.")
+
+    # ==================================================
     # Tax
     # ==================================================
 
@@ -899,7 +1113,10 @@ class CheckoutService:
             delivery_fee = pricing["delivery_fee"]
             service_fee = pricing["service_fee"]
             insurance_fee = pricing["insurance_fee"]
-            discount_amount = pricing["discount_amount"]
+            discount_amount = (
+                pricing["discount_amount"]
+                + pricing.get("coupon_discount_amount", Decimal("0.00"))
+            ).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
             tax_amount = Decimal("0.00")
 
             total_amount = (

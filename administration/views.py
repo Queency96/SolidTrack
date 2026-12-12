@@ -1,9 +1,12 @@
+
 import logging
 from decimal import Decimal
+
 from django.db import transaction
 from django.db.models import Count, Sum, Q
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
+
 from rest_framework import status
 from rest_framework.generics import GenericAPIView
 from rest_framework.permissions import IsAuthenticated
@@ -16,7 +19,7 @@ from riders.models import RiderProfile
 from order.models import Order, OrderPayment
 from deliveries.models import Delivery
 
-from .permissions import IsSolidTrackAdmin
+from .permissions import HasAdminPermission
 from .serializers import (
     AdminUserSerializer,
     AdminUserStatusSerializer,
@@ -29,7 +32,6 @@ from .serializers import (
     AdminOrderPaymentSerializer,
 )
 from .models import ActivityLog
-
 
 
 logger = logging.getLogger(__name__)
@@ -68,7 +70,8 @@ def get_revenue_by_currency(queryset):
 # ============================================================
 
 class AdministrationDashboardView(GenericAPIView):
-    permission_classes = [IsAuthenticated, IsSolidTrackAdmin]
+    permission_classes = [IsAuthenticated, HasAdminPermission]
+    required_permission = "administration.view_admin_dashboard"
 
     def get(self, request, *args, **kwargs):
         users = User.objects.all()
@@ -182,7 +185,9 @@ class AdminUserPagination(PageNumberPagination):
 # ============================================================
 
 class AdminUserListView(GenericAPIView):
-    permission_classes = [IsAuthenticated, IsSolidTrackAdmin]
+    permission_classes = [IsAuthenticated, HasAdminPermission]
+    required_permission = "administration.view_users"
+
     serializer_class = AdminUserSerializer
     pagination_class = AdminUserPagination
 
@@ -239,7 +244,9 @@ class AdminUserListView(GenericAPIView):
 # ============================================================
 
 class AdminUserDetailView(GenericAPIView):
-    permission_classes = [IsAuthenticated, IsSolidTrackAdmin]
+    permission_classes = [IsAuthenticated, HasAdminPermission]
+    required_permission = "administration.view_users"
+
     serializer_class = AdminUserSerializer
     queryset = User.objects.all()
 
@@ -305,7 +312,9 @@ def log_admin_user_action(
 # ============================================================
 
 class AdminUserStatusView(GenericAPIView):
-    permission_classes = [IsAuthenticated, IsSolidTrackAdmin]
+    permission_classes = [IsAuthenticated, HasAdminPermission]
+    required_permission = "administration.manage_users"
+
     serializer_class = AdminUserStatusSerializer
     queryset = User.objects.all()
 
@@ -389,7 +398,9 @@ class AdminUserStatusView(GenericAPIView):
 # ============================================================
 
 class AdminUserRoleView(GenericAPIView):
-    permission_classes = [IsAuthenticated, IsSolidTrackAdmin]
+    permission_classes = [IsAuthenticated, HasAdminPermission]
+    required_permission = "administration.manage_users"
+
     serializer_class = AdminUserRoleSerializer
     queryset = User.objects.all()
 
@@ -486,7 +497,9 @@ class AdminVendorPagination(PageNumberPagination):
 # ============================================================
 
 class AdminVendorListView(GenericAPIView):
-    permission_classes = [IsAuthenticated, IsSolidTrackAdmin]
+    permission_classes = [IsAuthenticated, HasAdminPermission]
+    required_permission = "administration.view_vendors"
+
     serializer_class = AdminVendorSerializer
     pagination_class = AdminVendorPagination
 
@@ -544,7 +557,9 @@ class AdminVendorListView(GenericAPIView):
 # ============================================================
 
 class AdminVendorDetailView(GenericAPIView):
-    permission_classes = [IsAuthenticated, IsSolidTrackAdmin]
+    permission_classes = [IsAuthenticated, HasAdminPermission]
+    required_permission = "administration.view_vendors"
+
     serializer_class = AdminVendorSerializer
 
     def get(self, request, vendor_id, *args, **kwargs):
@@ -611,7 +626,9 @@ def log_admin_vendor_action(
 # ============================================================
 
 class AdminVendorVerificationView(GenericAPIView):
-    permission_classes = [IsAuthenticated, IsSolidTrackAdmin]
+    permission_classes = [IsAuthenticated, HasAdminPermission]
+    required_permission = "administration.manage_vendors"
+
     serializer_class = AdminVendorVerificationSerializer
 
     def patch(self, request, vendor_id, *args, **kwargs):
@@ -715,6 +732,9 @@ class AdminVendorVerificationView(GenericAPIView):
         })
 
 
+# ============================================================
+# Rider Management - Pagination
+# ============================================================
 
 class AdminRiderPagination(PageNumberPagination):
     page_size = 20
@@ -733,6 +753,10 @@ class AdminRiderPagination(PageNumberPagination):
             },
         })
 
+
+# ============================================================
+# Rider Management - Audit Logging
+# ============================================================
 
 def log_admin_rider_action(
     request,
@@ -763,8 +787,14 @@ def log_admin_rider_action(
         )
 
 
+# ============================================================
+# Rider Management - List, Search and Filtering
+# ============================================================
+
 class AdminRiderListView(GenericAPIView):
-    permission_classes = [IsAuthenticated, IsSolidTrackAdmin]
+    permission_classes = [IsAuthenticated, HasAdminPermission]
+    required_permission = "administration.view_riders"
+
     serializer_class = AdminRiderSerializer
     pagination_class = AdminRiderPagination
 
@@ -834,8 +864,14 @@ class AdminRiderListView(GenericAPIView):
         })
 
 
+# ============================================================
+# Rider Management - Details
+# ============================================================
+
 class AdminRiderDetailView(GenericAPIView):
-    permission_classes = [IsAuthenticated, IsSolidTrackAdmin]
+    permission_classes = [IsAuthenticated, HasAdminPermission]
+    required_permission = "administration.view_riders"
+
     serializer_class = AdminRiderSerializer
 
     def get(self, request, rider_id, *args, **kwargs):
@@ -858,8 +894,14 @@ class AdminRiderDetailView(GenericAPIView):
         })
 
 
+# ============================================================
+# Rider Management - Approve / Reject
+# ============================================================
+
 class AdminRiderVerificationView(GenericAPIView):
-    permission_classes = [IsAuthenticated, IsSolidTrackAdmin]
+    permission_classes = [IsAuthenticated, HasAdminPermission]
+    required_permission = "administration.manage_riders"
+
     serializer_class = AdminRiderVerificationSerializer
 
     def patch(self, request, rider_id, *args, **kwargs):
@@ -950,6 +992,10 @@ class AdminRiderVerificationView(GenericAPIView):
         }, status=status.HTTP_200_OK)
 
 
+# ============================================================
+# Delivery Management - Pagination
+# ============================================================
+
 class AdminDeliveryPagination(PageNumberPagination):
     page_size = 20
     page_size_query_param = "page_size"
@@ -968,8 +1014,14 @@ class AdminDeliveryPagination(PageNumberPagination):
         })
 
 
+# ============================================================
+# Delivery Management - List, Search and Filtering
+# ============================================================
+
 class AdminDeliveryListView(GenericAPIView):
-    permission_classes = [IsAuthenticated, IsSolidTrackAdmin]
+    permission_classes = [IsAuthenticated, HasAdminPermission]
+    required_permission = "administration.view_deliveries"
+
     serializer_class = AdminDeliverySerializer
     pagination_class = AdminDeliveryPagination
 
@@ -1044,8 +1096,14 @@ class AdminDeliveryListView(GenericAPIView):
         })
 
 
+# ============================================================
+# Delivery Management - Details
+# ============================================================
+
 class AdminDeliveryDetailView(GenericAPIView):
-    permission_classes = [IsAuthenticated, IsSolidTrackAdmin]
+    permission_classes = [IsAuthenticated, HasAdminPermission]
+    required_permission = "administration.view_deliveries"
+
     serializer_class = AdminDeliverySerializer
 
     def get(self, request, delivery_id, *args, **kwargs):
@@ -1068,6 +1126,9 @@ class AdminDeliveryDetailView(GenericAPIView):
         })
 
 
+# ============================================================
+# Payment Management - Pagination
+# ============================================================
 
 class AdminPaymentPagination(PageNumberPagination):
     page_size = 20
@@ -1087,8 +1148,14 @@ class AdminPaymentPagination(PageNumberPagination):
         })
 
 
+# ============================================================
+# Payment Management - List, Search and Filtering
+# ============================================================
+
 class AdminPaymentListView(GenericAPIView):
-    permission_classes = [IsAuthenticated, IsSolidTrackAdmin]
+    permission_classes = [IsAuthenticated, HasAdminPermission]
+    required_permission = "administration.view_payments"
+
     serializer_class = AdminOrderPaymentSerializer
     pagination_class = AdminPaymentPagination
 
@@ -1173,8 +1240,14 @@ class AdminPaymentListView(GenericAPIView):
         })
 
 
+# ============================================================
+# Payment Management - Details
+# ============================================================
+
 class AdminPaymentDetailView(GenericAPIView):
-    permission_classes = [IsAuthenticated, IsSolidTrackAdmin]
+    permission_classes = [IsAuthenticated, HasAdminPermission]
+    required_permission = "administration.view_payments"
+
     serializer_class = AdminOrderPaymentSerializer
 
     def get(self, request, payment_id, *args, **kwargs):

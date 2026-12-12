@@ -1,19 +1,20 @@
+
 """
 Account-level signals.
 
-Two responsibilities, both triggered on User creation:
+Responsibilities:
 
     1. Create the correct profile (customer / vendor / rider).
     2. Create a Wallet for every non-admin, non-staff user.
+    3. Provision full administration group membership for ADMIN users.
 
-The two are merged into a single handler so a failure in one
-does not silently prevent the other, and so the signal fires
-exactly once per User creation.
+Profile and wallet provisioning run only when a User is created.
+Administrator access is maintained whenever a User is saved.
 """
 
 import logging
 
-from django.conf import settings
+from django.contrib.auth.models import Group
 from django.db.models.signals import post_save
 from django.dispatch import receiver
 
@@ -25,13 +26,19 @@ from riders.models import RiderProfile
 
 logger = logging.getLogger(__name__)
 
+ADMIN_GROUP_NAME = "SolidTrack Administrators"
 
-@receiver(post_save, sender=User)
+
+@receiver(
+    post_save,
+    sender=User,
+    dispatch_uid="accounts.provision_new_user",
+)
 def provision_new_user(sender, instance, created, **kwargs):
     """
     Provision a newly created user.
 
-    Idempotent: does nothing on updates.
+    Profile and wallet provisioning happen only once, on creation.
     """
 
     if not created:
@@ -39,6 +46,45 @@ def provision_new_user(sender, instance, created, **kwargs):
 
     _create_role_profile(instance)
     _create_wallet_if_eligible(instance)
+
+
+@receiver(
+    post_save,
+    sender=User,
+    dispatch_uid="accounts.provision_solidtrack_admin",
+)
+def provision_solidtrack_admin(sender, instance, **kwargs):
+    """
+    Maintain full administrator group membership.
+
+    ADMIN users receive staff status and the full administrator group.
+
+    Users demoted from ADMIN lose membership in that group.
+    Their other group memberships and staff status are preserved.
+    """
+
+    if instance.role == User.Roles.ADMIN:
+        admin_group, _ = Group.objects.get_or_create(
+            name=ADMIN_GROUP_NAME,
+        )
+
+        if not instance.is_staff:
+            sender.objects.filter(
+                pk=instance.pk,
+                is_staff=False,
+            ).update(is_staff=True)
+
+            instance.is_staff = True
+
+        instance.groups.add(admin_group)
+
+    else:
+        admin_group = Group.objects.filter(
+            name=ADMIN_GROUP_NAME,
+        ).first()
+
+        if admin_group:
+            instance.groups.remove(admin_group)
 
 
 # ==================================================
@@ -93,6 +139,7 @@ def _create_wallet_if_eligible(user):
     # Staff and superusers do not need wallets.
     if getattr(user, "is_staff", False):
         return
+
     if getattr(user, "is_superuser", False):
         return
 

@@ -13,7 +13,7 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 
 from administration.models import ActivityLog
-from administration.permissions import IsSolidTrackAdmin
+from administration.permissions import HasAdminPermission
 
 from .models import Coupon, CouponRedemption
 from .serializers import CouponSerializer, CouponRedemptionSerializer
@@ -22,10 +22,47 @@ from .serializers import CouponSerializer, CouponRedemptionSerializer
 logger = logging.getLogger(__name__)
 
 
+class CouponAdminPermissionMixin:
+    """
+    Select the appropriate granular coupon permission
+    according to the HTTP method.
+
+    Read operations:
+        administration.view_coupons
+
+    Write operations:
+        administration.manage_coupons
+    """
+
+    def get_permissions(self):
+        permissions = super().get_permissions()
+
+        required_permission = (
+            "administration.manage_coupons"
+            if self.request.method in (
+                "POST",
+                "PATCH",
+                "PUT",
+                "DELETE",
+            )
+            else "administration.view_coupons"
+        )
+
+        for permission in permissions:
+            if isinstance(permission, HasAdminPermission):
+                permission.required_permission = required_permission
+
+        return permissions
+
+
 def log_coupon_action(request, action, coupon, changes=None):
-    """Record coupon administration actions without interrupting the operation."""
+    """
+    Record coupon administration actions without interrupting
+    the operation.
+    """
     try:
         forwarded_for = request.META.get("HTTP_X_FORWARDED_FOR")
+
         ip_address = (
             forwarded_for.split(",")[0].strip()
             if forwarded_for
@@ -45,6 +82,7 @@ def log_coupon_action(request, action, coupon, changes=None):
             endpoint=request.path,
             user_agent=request.META.get("HTTP_USER_AGENT", ""),
         )
+
     except Exception:
         logger.exception(
             "Failed to create activity log for coupon %s",
@@ -58,8 +96,11 @@ class AdminCouponPagination(PageNumberPagination):
     max_page_size = 100
 
 
-class AdminCouponListCreateView(GenericAPIView):
-    permission_classes = [IsAuthenticated, IsSolidTrackAdmin]
+class AdminCouponListCreateView(
+    CouponAdminPermissionMixin,
+    GenericAPIView,
+):
+    permission_classes = [IsAuthenticated, HasAdminPermission]
     serializer_class = CouponSerializer
     pagination_class = AdminCouponPagination
 
@@ -80,20 +121,26 @@ class AdminCouponListCreateView(GenericAPIView):
             )
 
         if discount_type:
-            queryset = queryset.filter(discount_type=discount_type.upper())
+            queryset = queryset.filter(
+                discount_type=discount_type.upper()
+            )
 
         if is_active is not None:
             value = is_active.strip().lower()
 
             if value in ("true", "1", "yes"):
                 queryset = queryset.filter(is_active=True)
+
             elif value in ("false", "0", "no"):
                 queryset = queryset.filter(is_active=False)
+
             else:
                 return queryset.none()
 
         if currency:
-            queryset = queryset.filter(currency__iexact=currency.strip())
+            queryset = queryset.filter(
+                currency__iexact=currency.strip()
+            )
 
         now = timezone.now()
 
@@ -103,8 +150,10 @@ class AdminCouponListCreateView(GenericAPIView):
                 starts_at__lte=now,
                 expires_at__gt=now,
             )
+
         elif validity == "upcoming":
             queryset = queryset.filter(starts_at__gt=now)
+
         elif validity == "expired":
             queryset = queryset.filter(expires_at__lte=now)
 
@@ -116,6 +165,7 @@ class AdminCouponListCreateView(GenericAPIView):
 
         if page is not None:
             serializer = self.get_serializer(page, many=True)
+
             return self.get_paginated_response({
                 "success": True,
                 "message": "Coupons retrieved successfully.",
@@ -123,6 +173,7 @@ class AdminCouponListCreateView(GenericAPIView):
             })
 
         serializer = self.get_serializer(queryset, many=True)
+
         return Response({
             "success": True,
             "message": "Coupons retrieved successfully.",
@@ -139,12 +190,17 @@ class AdminCouponListCreateView(GenericAPIView):
                     created_by=request.user,
                     updated_by=request.user,
                 )
+
         except IntegrityError:
             return Response(
                 {
                     "success": False,
                     "message": "A coupon with this code already exists.",
-                    "errors": {"code": ["This coupon code is already in use."]},
+                    "errors": {
+                        "code": [
+                            "This coupon code is already in use."
+                        ]
+                    },
                 },
                 status=status.HTTP_400_BAD_REQUEST,
             )
@@ -179,8 +235,11 @@ class AdminCouponListCreateView(GenericAPIView):
         )
 
 
-class AdminCouponDetailView(GenericAPIView):
-    permission_classes = [IsAuthenticated, IsSolidTrackAdmin]
+class AdminCouponDetailView(
+    CouponAdminPermissionMixin,
+    GenericAPIView,
+):
+    permission_classes = [IsAuthenticated, HasAdminPermission]
     serializer_class = CouponSerializer
     lookup_url_kwarg = "coupon_id"
 
@@ -204,6 +263,7 @@ class AdminCouponDetailView(GenericAPIView):
 
     def patch(self, request, *args, **kwargs):
         coupon = self.get_object()
+
         old_values = {
             "code": coupon.code,
             "name": coupon.name,
@@ -217,17 +277,23 @@ class AdminCouponDetailView(GenericAPIView):
             data=request.data,
             partial=True,
         )
+
         serializer.is_valid(raise_exception=True)
 
         try:
             with transaction.atomic():
                 coupon = serializer.save(updated_by=request.user)
+
         except IntegrityError:
             return Response(
                 {
                     "success": False,
                     "message": "A coupon with this code already exists.",
-                    "errors": {"code": ["This coupon code is already in use."]},
+                    "errors": {
+                        "code": [
+                            "This coupon code is already in use."
+                        ]
+                    },
                 },
                 status=status.HTTP_400_BAD_REQUEST,
             )
@@ -270,8 +336,11 @@ class AdminCouponRedemptionPagination(PageNumberPagination):
     max_page_size = 100
 
 
-class AdminCouponRedemptionListView(GenericAPIView):
-    permission_classes = [IsAuthenticated, IsSolidTrackAdmin]
+class AdminCouponRedemptionListView(
+    CouponAdminPermissionMixin,
+    GenericAPIView,
+):
+    permission_classes = [IsAuthenticated, HasAdminPermission]
     serializer_class = CouponRedemptionSerializer
     pagination_class = AdminCouponRedemptionPagination
 
@@ -303,10 +372,14 @@ class AdminCouponRedemptionListView(GenericAPIView):
             queryset = queryset.filter(customer_id=customer_id)
 
         if redemption_status:
-            queryset = queryset.filter(status=redemption_status.upper())
+            queryset = queryset.filter(
+                status=redemption_status.upper()
+            )
 
         if code:
-            queryset = queryset.filter(coupon__code__iexact=code.strip())
+            queryset = queryset.filter(
+                coupon__code__iexact=code.strip()
+            )
 
         return queryset
 
@@ -316,6 +389,7 @@ class AdminCouponRedemptionListView(GenericAPIView):
 
         if page is not None:
             serializer = self.get_serializer(page, many=True)
+
             return self.get_paginated_response({
                 "success": True,
                 "message": "Coupon redemptions retrieved successfully.",
@@ -331,8 +405,11 @@ class AdminCouponRedemptionListView(GenericAPIView):
         })
 
 
-class AdminCouponRedemptionDetailView(GenericAPIView):
-    permission_classes = [IsAuthenticated, IsSolidTrackAdmin]
+class AdminCouponRedemptionDetailView(
+    CouponAdminPermissionMixin,
+    GenericAPIView,
+):
+    permission_classes = [IsAuthenticated, HasAdminPermission]
     serializer_class = CouponRedemptionSerializer
 
     def get(self, request, *args, **kwargs):

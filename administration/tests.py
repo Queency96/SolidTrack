@@ -14,7 +14,7 @@ from vendors.models import VendorStore
 from deliveries.models import Delivery
 from datetime import timedelta
 from promotions.models import Coupon, CouponRedemption
-
+from django.contrib.auth.models import Permission
 
 
 
@@ -1555,3 +1555,137 @@ class AdministrationCouponManagementTests(TestCase):
             redemption.status,
             CouponRedemption.Status.APPLIED,
         )
+
+
+
+class AdministrationGranularPermissionTests(APITestCase):
+    def setUp(self):
+        self.staff = User.objects.create_user(
+            email="delegated-staff@solidtrack.test",
+            phone_number="08055550001",
+            password="TestPassword123!",
+            role="CUSTOMER",
+            is_staff=True,
+        )
+
+        self.customer = User.objects.create_user(
+            email="permission-customer@solidtrack.test",
+            phone_number="08055550002",
+            password="TestPassword123!",
+            role="CUSTOMER",
+        )
+
+        self.view_users_permission = Permission.objects.get(
+            content_type__app_label="administration",
+            codename="view_users",
+        )
+
+        self.manage_users_permission = Permission.objects.get(
+            content_type__app_label="administration",
+            codename="manage_users",
+        )
+
+        self.staff.user_permissions.add(
+            self.view_users_permission,
+        )
+
+        self.users_url = "/administration/users/"
+        self.dashboard_url = "/administration/dashboard/"
+
+    def test_delegated_staff_can_access_users_with_view_permission(self):
+        self.client.force_authenticate(user=self.staff)
+
+        response = self.client.get(self.users_url)
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+
+    def test_delegated_staff_cannot_access_dashboard_without_permission(self):
+        self.client.force_authenticate(user=self.staff)
+
+        response = self.client.get(self.dashboard_url)
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_403_FORBIDDEN,
+        )
+
+    def test_view_only_staff_cannot_manage_users(self):
+        self.client.force_authenticate(user=self.staff)
+
+        response = self.client.patch(
+            f"{self.users_url}{self.customer.pk}/status/",
+            {"is_active": False},
+            format="json",
+        )
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_403_FORBIDDEN,
+        )
+
+        self.customer.refresh_from_db()
+        self.assertTrue(self.customer.is_active)
+
+    def test_staff_without_required_permission_is_rejected(self):
+        self.staff.user_permissions.clear()
+        self.client.force_authenticate(user=self.staff)
+
+        response = self.client.get(self.users_url)
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_403_FORBIDDEN,
+        )
+
+    def test_non_staff_user_cannot_access_even_with_permission(self):
+        self.customer.user_permissions.add(
+            self.view_users_permission,
+        )
+
+        self.client.force_authenticate(user=self.customer)
+
+        response = self.client.get(self.users_url)
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_403_FORBIDDEN,
+        )
+
+    def test_manage_users_permission_allows_user_management(self):
+        self.staff.user_permissions.add(
+            self.manage_users_permission,
+        )
+
+        self.client.force_authenticate(user=self.staff)
+
+        response = self.client.patch(
+            f"{self.users_url}{self.customer.pk}/status/",
+            {"is_active": False},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+
+        self.customer.refresh_from_db()
+        self.assertFalse(self.customer.is_active)
+
+    def test_delegated_staff_cannot_assign_admin_role(self):
+        self.staff.user_permissions.add(
+            self.manage_users_permission,
+        )
+
+        self.client.force_authenticate(user=self.staff)
+
+        response = self.client.patch(
+            f"{self.users_url}{self.customer.pk}/role/",
+            {"role": "ADMIN"},
+            format="json",
+        )
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_400_BAD_REQUEST,
+        )
+
+        self.customer.refresh_from_db()
+        self.assertEqual(self.customer.role, "CUSTOMER")

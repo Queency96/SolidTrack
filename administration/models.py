@@ -1,3 +1,4 @@
+
 import uuid
 
 from django.conf import settings
@@ -5,10 +6,6 @@ from django.db import models
 
 
 class ActivityLog(models.Model):
-    """
-    Audit trail for administrative actions performed in SolidTrack.
-    """
-
     id = models.UUIDField(
         primary_key=True,
         default=uuid.uuid4,
@@ -76,6 +73,7 @@ class ActivityLog(models.Model):
 
     class Meta:
         ordering = ["-created_at"]
+
         indexes = [
             models.Index(
                 fields=["actor", "-created_at"],
@@ -91,5 +89,50 @@ class ActivityLog(models.Model):
             ),
         ]
 
+        permissions = [
+            ("view_admin_dashboard", "Can view administration dashboard"),
+
+            ("view_users", "Can view users"),
+            ("manage_users", "Can manage users"),
+
+            ("view_vendors", "Can view vendors"),
+            ("manage_vendors", "Can manage vendors"),
+
+            ("view_riders", "Can view riders"),
+            ("manage_riders", "Can manage riders"),
+
+            ("view_deliveries", "Can view deliveries"),
+            ("manage_deliveries", "Can manage deliveries"),
+
+            ("view_payments", "Can view payments"),
+            ("manage_payments", "Can manage payments"),
+
+            ("view_wallets", "Can view wallets"),
+            ("manage_wallets", "Can manage wallets"),
+
+            ("view_coupons", "Can view coupons"),
+            ("manage_coupons", "Can manage coupons"),
+
+            ("view_notifications", "Can view notifications"),
+            ("manage_notifications", "Can manage notifications"),
+
+            ("view_support", "Can view support"),
+            ("manage_support", "Can manage support"),
+
+            ("view_disputes", "Can view disputes"),
+            ("manage_disputes", "Can manage disputes"),
+
+            ("view_reports", "Can view reports"),
+            ("manage_reports", "Can manage reports"),
+
+            ("view_cms", "Can view CMS content"),
+            ("manage_cms", "Can manage CMS content"),
+
+            ("view_activity_logs", "Can view administration activity logs"),
+        ]
+
     def __str__(self):
-        return f"{self.action} - {self.target_description or self.target_entity_type}"
+        return (
+            f"{self.action} - "
+            f"{self.target_description or self.target_entity_type}"
+        )
