@@ -1,5 +1,4 @@
 
-from django.shortcuts import get_object_or_404
 from rest_framework import generics
 from rest_framework.permissions import IsAuthenticated
 
@@ -16,12 +15,43 @@ from vendors.views.product_manager import StoreManagerAccessMixin
 
 class StoreManagerProductOptionListCreateView(
     StoreManagerAccessMixin,
-    generics.ListCreateAPIView,
+    generics.ListAPIView,
 ):
     """
-    List and create options for products in the manager's store.
+    Read-only listing of options belonging to products
+    in the manager's assigned store.
 
-    POST requires a product ID belonging to the manager's
+    Option creation and configuration are reserved for Vendors.
+    """
+
+    permission_classes = [IsAuthenticated]
+    serializer_class = ProductOptionSerializer
+
+    def get_queryset(self):
+        assignment = self.get_manager_assignment()
+
+        return (
+            ProductOption.objects
+            .filter(
+                product__store_id=assignment.store_id,
+                product__vendor_id=assignment.vendor_id,
+            )
+            .select_related(
+                "product",
+                "product__store",
+                "product__vendor",
+            )
+            .prefetch_related("values")
+            .order_by("sort_order", "created_at")
+        )
+
+
+class StoreManagerProductOptionDetailView(
+    StoreManagerAccessMixin,
+    generics.RetrieveAPIView,
+):
+    """
+    Read-only option detail for products in the manager's
     assigned store.
     """
 
@@ -34,63 +64,8 @@ class StoreManagerProductOptionListCreateView(
         return (
             ProductOption.objects
             .filter(
-                product__store_id=assignment.store_id, # type: ignore
-                product__vendor_id=assignment.vendor_id, # type: ignore
-            )
-            .select_related(
-                "product",
-                "product__store",
-                "product__vendor",
-            )
-            .prefetch_related("values")
-            .order_by("sort_order", "created_at")
-        )
-
-    def get_serializer(self, *args, **kwargs):
-        if self.request.method == "POST" and "data" in kwargs:
-            data = kwargs["data"]
-
-            if hasattr(data, "copy"):
-                data = data.copy()
-            else:
-                data = dict(data)
-
-            product_id = data.get("product")
-
-            if product_id:
-                product = get_object_or_404(
-                    self.get_manager_queryset(),
-                    pk=product_id,
-                )
-                data["product"] = str(product.pk)
-
-            kwargs["data"] = data
-
-        return super().get_serializer(*args, **kwargs)
-
-
-class StoreManagerProductOptionDetailView(
-    StoreManagerAccessMixin,
-    generics.RetrieveUpdateDestroyAPIView,
-):
-    """
-    Retrieve, update, or delete an option belonging to a product
-    in the manager's assigned store.
-
-    The parent product cannot be changed.
-    """
-
-    permission_classes = [IsAuthenticated]
-    serializer_class = ProductOptionSerializer
-
-    def get_queryset(self):
-        assignment = self.get_manager_assignment()
-
-        return (
-            ProductOption.objects
-            .filter(
-                product__store_id=assignment.store_id, # type: ignore
-                product__vendor_id=assignment.vendor_id, # type: ignore
+                product__store_id=assignment.store_id,
+                product__vendor_id=assignment.vendor_id,
             )
             .select_related(
                 "product",
@@ -99,32 +74,15 @@ class StoreManagerProductOptionDetailView(
             )
             .prefetch_related("values")
         )
-
-    def get_serializer(self, *args, **kwargs):
-        if self.request.method in ("PUT", "PATCH") and "data" in kwargs:
-            data = kwargs["data"]
-
-            if hasattr(data, "copy"):
-                data = data.copy()
-            else:
-                data = dict(data)
-
-            data.pop("product", None)
-
-            kwargs["data"] = data
-
-        return super().get_serializer(*args, **kwargs)
 
 
 class StoreManagerProductOptionValueListCreateView(
     StoreManagerAccessMixin,
-    generics.ListCreateAPIView,
+    generics.ListAPIView,
 ):
     """
-    List and create values for options belonging to products
+    Read-only listing of option values belonging to options
     in the manager's assigned store.
-
-    POST requires an option ID belonging to that store.
     """
 
     permission_classes = [IsAuthenticated]
@@ -136,8 +94,8 @@ class StoreManagerProductOptionValueListCreateView(
         return (
             ProductOptionValue.objects
             .filter(
-                option__product__store_id=assignment.store_id, # type: ignore
-                option__product__vendor_id=assignment.vendor_id, # type: ignore
+                option__product__store_id=assignment.store_id,
+                option__product__vendor_id=assignment.vendor_id,
             )
             .select_related(
                 "option",
@@ -148,44 +106,14 @@ class StoreManagerProductOptionValueListCreateView(
             .order_by("sort_order", "created_at")
         )
 
-    def get_serializer(self, *args, **kwargs):
-        if self.request.method == "POST" and "data" in kwargs:
-            data = kwargs["data"]
-
-            if hasattr(data, "copy"):
-                data = data.copy()
-            else:
-                data = dict(data)
-
-            option_id = data.get("option")
-
-            if option_id:
-                assignment = self.get_manager_assignment()
-
-                option = get_object_or_404(
-                    ProductOption.objects.filter(
-                        product__store_id=assignment.store_id, # type: ignore
-                        product__vendor_id=assignment.vendor_id, # type: ignore
-                    ),
-                    pk=option_id,
-                )
-
-                data["option"] = str(option.pk)
-
-            kwargs["data"] = data
-
-        return super().get_serializer(*args, **kwargs)
-
 
 class StoreManagerProductOptionValueDetailView(
     StoreManagerAccessMixin,
-    generics.RetrieveUpdateDestroyAPIView,
+    generics.RetrieveAPIView,
 ):
     """
-    Retrieve, update, or delete an option value belonging to
-    an option in the manager's assigned store.
-
-    The parent option cannot be changed.
+    Read-only option value detail for options belonging
+    to products in the manager's assigned store.
     """
 
     permission_classes = [IsAuthenticated]
@@ -197,8 +125,8 @@ class StoreManagerProductOptionValueDetailView(
         return (
             ProductOptionValue.objects
             .filter(
-                option__product__store_id=assignment.store_id, # type: ignore
-                option__product__vendor_id=assignment.vendor_id, # type: ignore
+                option__product__store_id=assignment.store_id,
+                option__product__vendor_id=assignment.vendor_id,
             )
             .select_related(
                 "option",
@@ -207,18 +135,3 @@ class StoreManagerProductOptionValueDetailView(
                 "option__product__vendor",
             )
         )
-
-    def get_serializer(self, *args, **kwargs):
-        if self.request.method in ("PUT", "PATCH") and "data" in kwargs:
-            data = kwargs["data"]
-
-            if hasattr(data, "copy"):
-                data = data.copy()
-            else:
-                data = dict(data)
-
-            data.pop("option", None)
-
-            kwargs["data"] = data
-
-        return super().get_serializer(*args, **kwargs)

@@ -1,27 +1,26 @@
 
 from django.shortcuts import get_object_or_404
+from rest_framework import generics
 from rest_framework.permissions import IsAuthenticated
 
-from vendors.models import Product, ProductVariant
+from vendors.models import ProductVariant
+from vendors.serializers.product import ProductVariantSerializer
 from vendors.views.product_manager import StoreManagerAccessMixin
-from vendors.views.product_variant import (
-    ProductVariantDetailView,
-    ProductVariantListCreateView,
-)
 
 
 class StoreManagerProductVariantListCreateView(
     StoreManagerAccessMixin,
-    ProductVariantListCreateView,
+    generics.ListAPIView,
 ):
     """
-    List and create variants for a product in the manager's store.
+    Read-only variant listing for a product in the manager's
+    assigned store.
 
-    Existing vendor variant creation and default-variant behavior
-    are preserved.
+    Variant creation and configuration are reserved for Vendors.
     """
 
     permission_classes = [IsAuthenticated]
+    serializer_class = ProductVariantSerializer
 
     def get_product(self):
         return get_object_or_404(
@@ -50,14 +49,18 @@ class StoreManagerProductVariantListCreateView(
 
 class StoreManagerProductVariantDetailView(
     StoreManagerAccessMixin,
-    ProductVariantDetailView,
+    generics.RetrieveAPIView,
 ):
     """
-    Retrieve, update, or delete a variant belonging to a product
-    in the manager's assigned store.
+    Read-only variant detail for products in the manager's
+    assigned store.
+
+    Store Managers cannot create, update, or delete variants.
+    Inventory changes use dedicated inventory endpoints.
     """
 
     permission_classes = [IsAuthenticated]
+    serializer_class = ProductVariantSerializer
 
     def get_queryset(self):
         assignment = self.get_manager_assignment()
@@ -65,8 +68,8 @@ class StoreManagerProductVariantDetailView(
         return (
             ProductVariant.objects
             .filter(
-                product__store_id=assignment.store_id, # type: ignore
-                product__vendor_id=assignment.vendor_id, # type: ignore
+                product__store_id=assignment.store_id,
+                product__vendor_id=assignment.vendor_id,
                 product_id=self.kwargs["product_id"],
             )
             .select_related(

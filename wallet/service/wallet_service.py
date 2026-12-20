@@ -1,128 +1,87 @@
+
 """
 Wallet operations service.
 
-This module is the single entry point for mutating
-Wallet.balance. Every balance change is recorded as a
-WalletTransaction row that stores the balance before and
-after the change, so the wallet ledger is fully auditable
-and replayable.
+This module is the single entry point for mutating Wallet.balance.
+Every balance change is recorded in WalletTransaction.
 
 Concurrency
 -----------
-Balance changes are serialized by locking the Wallet row
-with SELECT ... FOR UPDATE. Callers must wrap operations
-in a transaction (the service does this itself via the
-`@transaction.atomic` decorator on each entry point).
+Wallet rows are locked with SELECT FOR UPDATE.
 
 Idempotency
 -----------
-Every mutating call requires a `reference`. The
-WalletTransaction.reference column is UNIQUE at the
-database level. If a call is replayed with the same
-reference, the service returns the existing transaction
-instead of crediting/debiting twice.
+Every mutation requires a unique reference. Reusing a reference
+returns the original transaction only when the wallet, amount,
+and transaction type match. Conflicting reuse is rejected.
 
-This makes it safe to retry from a queue, from a webhook
-handler, or from within a Django admin action.
-
-Design notes
-------------
-- The service does NOT decide *when* to credit/debit. That
-  is a business concern owned by callers
-  (CheckoutService, RefundService, payout flows, etc).
-- The service DOES own:
-    * balance arithmetic
-    * row locking
-    * WalletTransaction persistence
-    * idempotency enforcement
-    * validation of amount / reference / status
-- RefundService intentionally writes its own
-  WalletTransaction rows (with a deterministic
-  REF-FULFILLMENT-<uuid> reference) rather than calling
-  WalletService.credit(). That keeps refunds independent
-  of any change to this service.
+All database writes that may raise IntegrityError use nested
+atomic blocks so the surrounding transaction remains usable.
 """
 
 from __future__ import annotations
 
 import logging
 
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 
 from django.core.exceptions import ValidationError
 from django.db import IntegrityError, transaction
 
-from wallet.models import (
-    Wallet,
-    WalletTransaction,
-)
+from wallet.models import Wallet, WalletTransaction
 
 
 logger = logging.getLogger(__name__)
 
 
 class InsufficientBalance(ValidationError):
-    """
-    Raised when a debit would take the wallet below zero.
-    """
+    """Raised when a debit would take the wallet below zero."""
 
 
 class WalletService:
-    """
-    Primitive credit/debit operations on a customer wallet.
+    """Atomic wallet credit and debit operations."""
 
-    All public methods are classmethods and are atomic.
-    """
-
-    # ==================================================
-    # Constants
-    # ==================================================
-
-    # Minimum positive amount accepted by credit/debit.
     MIN_AMOUNT = Decimal("0.01")
+    MAX_AMOUNT = Decimal("10000000.00")
+    MAX_BALANCE = Decimal("9999999999.99")
 
-    # Maximum single-transaction amount. Guards against
-    # accidental over-credits from webhook replays or
-    # fat-fingered admin actions.
-    MAX_AMOUNT = Decimal("10000000.00")  # ₦10,000,000
+    CREDIT_TYPES = {
+        WalletTransaction.TransactionType.CREDIT,
+        WalletTransaction.TransactionType.DEPOSIT,
+        WalletTransaction.TransactionType.REFUND,
+    }
+
+    DEBIT_TYPES = {
+        WalletTransaction.TransactionType.DEBIT,
+        WalletTransaction.TransactionType.WITHDRAWAL,
+    }
 
     # ==================================================
     # Wallet lifecycle
     # ==================================================
 
     @classmethod
-    def get_or_create_wallet(
-        cls,
-        *,
-        user,
-    ) -> Wallet:
-        """
-        Return the user's wallet, creating one with a zero
-        balance if it does not exist.
-
-        Safe under concurrent first-time access: the
-        OneToOneField on Wallet.user makes the second
-        create fail with IntegrityError, which we catch
-        and translate into a re-fetch.
-        """
-
+    @transaction.atomic
+    def get_or_create_wallet(cls, *, user) -> Wallet:
         if user is None:
             raise ValidationError("User is required.")
 
-        try:
-            return Wallet.objects.get(user=user)
-        except Wallet.DoesNotExist:
-            pass
+        wallet = Wallet.objects.filter(user=user).first()
+        if wallet is not None:
+            return wallet
 
         try:
-            return Wallet.objects.create(
-                user=user,
-                balance=Decimal("0.00"),
-                is_active=True,
-            )
+            with transaction.atomic():
+                return Wallet.objects.create(
+                    user=user,
+                    balance=Decimal("0.00"),
+                    is_active=True,
+                )
         except IntegrityError:
-            # Another worker created it first.
-            return Wallet.objects.get(user=user)
+            wallet = Wallet.objects.filter(user=user).first()
+            if wallet is not None:
+                return wallet
+            raise
 
     # ==================================================
     # Public primitives
@@ -139,12 +98,10 @@ class WalletService:
         description="",
         transaction_type=WalletTransaction.TransactionType.CREDIT,
     ) -> WalletTransaction:
-        """
-        Add `amount` to the wallet balance.
-
-        Idempotent: replaying with the same `reference`
-        returns the existing transaction unchanged.
-        """
+        if transaction_type == WalletTransaction.TransactionType.REFUND:
+            raise ValidationError(
+                "Use WalletService.refund() for system-generated refunds."
+            )
 
         return cls._apply(
             wallet=wallet,
@@ -154,8 +111,6 @@ class WalletService:
             transaction_type=transaction_type,
             direction="credit",
         )
-
-    # ==================================================
 
     @classmethod
     @transaction.atomic
@@ -168,16 +123,6 @@ class WalletService:
         description="",
         transaction_type=WalletTransaction.TransactionType.DEBIT,
     ) -> WalletTransaction:
-        """
-        Subtract `amount` from the wallet balance.
-
-        Idempotent: replaying with the same `reference`
-        returns the existing transaction unchanged.
-
-        Raises InsufficientBalance if the wallet would go
-        below zero.
-        """
-
         return cls._apply(
             wallet=wallet,
             amount=amount,
@@ -185,6 +130,33 @@ class WalletService:
             description=description,
             transaction_type=transaction_type,
             direction="debit",
+        )
+
+    @classmethod
+    @transaction.atomic
+    def refund(
+        cls,
+        *,
+        wallet,
+        amount,
+        reference,
+        description="",
+    ) -> WalletTransaction:
+        """
+        Apply a legitimate system-generated refund.
+
+        Unlike ordinary credits, refunds are permitted on inactive
+        wallets. This method is intended for trusted internal
+        services, not customer-initiated wallet operations.
+        """
+        return cls._apply(
+            wallet=wallet,
+            amount=amount,
+            reference=reference,
+            description=description,
+            transaction_type=WalletTransaction.TransactionType.REFUND,
+            direction="credit",
+            allow_inactive=True,
         )
 
     # ==================================================
@@ -201,10 +173,6 @@ class WalletService:
         reference,
         description="",
     ) -> WalletTransaction:
-        """
-        Credit a user's wallet (top-up, funding, admin grant).
-        """
-
         wallet = cls._lock_wallet_for_user(user=user)
 
         return cls.credit(
@@ -212,12 +180,8 @@ class WalletService:
             amount=amount,
             reference=reference,
             description=description,
-            transaction_type=(
-                WalletTransaction.TransactionType.DEPOSIT
-            ),
+            transaction_type=WalletTransaction.TransactionType.DEPOSIT,
         )
-
-    # ==================================================
 
     @classmethod
     @transaction.atomic
@@ -229,10 +193,6 @@ class WalletService:
         reference,
         description="",
     ) -> WalletTransaction:
-        """
-        Debit a user's wallet (payout, cash-out).
-        """
-
         wallet = cls._lock_wallet_for_user(user=user)
 
         return cls.debit(
@@ -240,9 +200,7 @@ class WalletService:
             amount=amount,
             reference=reference,
             description=description,
-            transaction_type=(
-                WalletTransaction.TransactionType.WITHDRAWAL
-            ),
+            transaction_type=WalletTransaction.TransactionType.WITHDRAWAL,
         )
 
     # ==================================================
@@ -251,13 +209,6 @@ class WalletService:
 
     @staticmethod
     def get_balance(*, wallet) -> Decimal:
-        """
-        Return the current wallet balance.
-
-        Reads from the Wallet row, not from the last
-        transaction, so it reflects any in-flight updates.
-        """
-
         if wallet is None:
             raise ValidationError("Wallet is required.")
 
@@ -267,7 +218,7 @@ class WalletService:
         ).get(pk=wallet.pk)
 
     # ==================================================
-    # Internal: apply a mutation
+    # Internal mutation
     # ==================================================
 
     @classmethod
@@ -280,12 +231,8 @@ class WalletService:
         description,
         transaction_type,
         direction,
+        allow_inactive=False,
     ) -> WalletTransaction:
-        """
-        Lock the wallet row, check idempotency, compute the
-        new balance, and write the transaction row.
-        """
-
         if wallet is None:
             raise ValidationError("Wallet is required.")
 
@@ -293,29 +240,17 @@ class WalletService:
         reference = cls._normalize_reference(reference)
         description = str(description or "")
 
-        # --------------------------------------------------
-        # Idempotency: return the existing transaction if
-        # the reference has already been used.
-        # --------------------------------------------------
+        if direction == "credit":
+            allowed_types = cls.CREDIT_TYPES
+        elif direction == "debit":
+            allowed_types = cls.DEBIT_TYPES
+        else:
+            raise ValidationError("Invalid wallet transaction direction.")
 
-        existing = (
-            WalletTransaction.objects
-            .filter(reference=reference)
-            .first()
-        )
-
-        if existing is not None:
-            logger.info(
-                "Wallet transaction %s already exists "
-                "(reference=%s); returning existing row.",
-                existing.pk,
-                reference,
+        if transaction_type not in allowed_types:
+            raise ValidationError(
+                "Transaction type does not match the requested operation."
             )
-            return existing
-
-        # --------------------------------------------------
-        # Lock the wallet row for the balance update.
-        # --------------------------------------------------
 
         locked_wallet = (
             Wallet.objects
@@ -323,47 +258,49 @@ class WalletService:
             .get(pk=wallet.pk)
         )
 
-        if not locked_wallet.is_active:
-            raise ValidationError(
-                "Wallet is inactive."
+        existing = WalletTransaction.objects.filter(
+            reference=reference
+        ).first()
+
+        if existing is not None:
+            return cls._validate_idempotent_replay(
+                existing=existing,
+                wallet=locked_wallet,
+                amount=amount,
+                transaction_type=transaction_type,
             )
+
+        if not locked_wallet.is_active and not allow_inactive:
+            raise ValidationError("Wallet is inactive.")
 
         balance_before = locked_wallet.balance
 
         if direction == "credit":
-
             balance_after = (
                 balance_before + amount
             ).quantize(Decimal("0.01"))
 
-        else:
+            if balance_after > cls.MAX_BALANCE:
+                raise ValidationError({
+                    "amount": "This transaction would exceed the maximum wallet balance."
+                })
 
+        else:
             balance_after = (
                 balance_before - amount
             ).quantize(Decimal("0.01"))
 
             if balance_after < Decimal("0.00"):
-
-                raise InsufficientBalance(
-                    {
-                        "amount": (
-                            "Insufficient wallet balance "
-                            f"(have {balance_before}, need "
-                            f"{amount})."
-                        )
-                    }
-                )
-
-        # --------------------------------------------------
-        # Write the transaction. The UNIQUE constraint on
-        # reference is our final defense against a race
-        # between two workers using the same reference.
-        # --------------------------------------------------
+                raise InsufficientBalance({
+                    "amount": (
+                        "Insufficient wallet balance "
+                        f"(have {balance_before}, need {amount})."
+                    )
+                })
 
         try:
-
-            transaction_row = (
-                WalletTransaction.objects.create(
+            with transaction.atomic():
+                transaction_row = WalletTransaction.objects.create(
                     wallet=locked_wallet,
                     transaction_type=transaction_type,
                     amount=amount,
@@ -371,39 +308,26 @@ class WalletService:
                     balance_after=balance_after,
                     reference=reference,
                     description=description,
-                    status=(
-                        WalletTransaction.Status.SUCCESS
-                    ),
+                    status=WalletTransaction.Status.SUCCESS,
                 )
-            )
-
         except IntegrityError:
+            existing = WalletTransaction.objects.filter(
+                reference=reference
+            ).first()
 
-            # Another worker won the race. Return the
-            # existing row so the caller sees the same
-            # result as an idempotent replay.
-            existing = (
-                WalletTransaction.objects
-                .filter(reference=reference)
-                .first()
+            if existing is None:
+                raise
+
+            return cls._validate_idempotent_replay(
+                existing=existing,
+                wallet=locked_wallet,
+                amount=amount,
+                transaction_type=transaction_type,
             )
-
-            if existing is not None:
-                return existing
-
-            raise
-
-        # --------------------------------------------------
-        # Persist the new balance.
-        # --------------------------------------------------
 
         locked_wallet.balance = balance_after
-
         locked_wallet.save(
-            update_fields=[
-                "balance",
-                "updated_at",
-            ],
+            update_fields=["balance", "updated_at"]
         )
 
         logger.info(
@@ -418,137 +342,154 @@ class WalletService:
 
         return transaction_row
 
+    @staticmethod
+    def _validate_idempotent_replay(
+        *,
+        existing,
+        wallet,
+        amount,
+        transaction_type,
+    ) -> WalletTransaction:
+        matches = (
+            existing.wallet_id == wallet.pk
+            and existing.amount == amount
+            and existing.transaction_type == transaction_type
+            and existing.status == WalletTransaction.Status.SUCCESS
+        )
+
+        if not matches:
+            logger.warning(
+                "Conflicting wallet reference reuse: %s",
+                existing.reference,
+            )
+            raise ValidationError({
+                "reference": (
+                    "This reference has already been used for "
+                    "a different wallet transaction."
+                )
+            })
+
+        logger.info(
+            "Wallet transaction %s replayed (reference=%s).",
+            existing.pk,
+            existing.reference,
+        )
+
+        return existing
+
     # ==================================================
-    # Internal: helpers
+    # Internal wallet locking
     # ==================================================
 
     @staticmethod
     def _lock_wallet_for_user(*, user) -> Wallet:
-        """
-        Return the user's wallet, locked for update.
-
-        Creates the wallet if it does not exist.
-        """
-
         if user is None:
             raise ValidationError("User is required.")
 
+        wallet = (
+            Wallet.objects
+            .select_for_update(of=("self",))
+            .filter(user=user)
+            .first()
+        )
+
+        if wallet is not None:
+            return wallet
+
         try:
-
-            return (
-                Wallet.objects
-                .select_for_update(of=("self",))
-                .get(user=user)
-            )
-
-        except Wallet.DoesNotExist:
-
-            # Create outside the SELECT ... FOR UPDATE
-            # path. The OneToOne constraint protects us
-            # from duplicate creation.
-            try:
+            with transaction.atomic():
                 Wallet.objects.create(
                     user=user,
                     balance=Decimal("0.00"),
                     is_active=True,
                 )
-            except IntegrityError:
-                pass
+        except IntegrityError:
+            pass
 
-            return (
-                Wallet.objects
-                .select_for_update(of=("self",))
-                .get(user=user)
-            )
+        wallet = (
+            Wallet.objects
+            .select_for_update(of=("self",))
+            .filter(user=user)
+            .first()
+        )
 
+        if wallet is None:
+            raise ValidationError("Unable to retrieve or create wallet.")
+
+        return wallet
+
+    # ==================================================
+    # Input normalization
     # ==================================================
 
     @classmethod
     def _normalize_amount(cls, amount) -> Decimal:
-        """
-        Coerce to Decimal, quantize to 2 places, and
-        enforce the min/max bounds.
-        """
-
-        if amount is None:
-            raise ValidationError(
-                {"amount": "Amount is required."}
-            )
+        if amount is None or isinstance(amount, bool):
+            raise ValidationError({
+                "amount": "A valid monetary amount is required."
+            })
 
         try:
             amount = Decimal(str(amount))
 
-        except (TypeError, ValueError):
-            raise ValidationError(
-                {"amount": "Amount must be a valid number."}
+            if not amount.is_finite():
+                raise InvalidOperation
+
+            normalized_amount = amount.quantize(
+                Decimal("0.01")
             )
 
-        amount = amount.quantize(Decimal("0.01"))
+            # Reject fractional kobo instead of silently rounding.
+            if amount != normalized_amount:
+                raise ValidationError({
+                    "amount": (
+                        "Amount cannot have more than "
+                        "two decimal places."
+                    )
+                })
+
+            amount = normalized_amount
+
+        except (InvalidOperation, TypeError, ValueError):
+            raise ValidationError({
+                "amount": "Amount must be a valid monetary value."
+            })
 
         if amount <= Decimal("0.00"):
-            raise ValidationError(
-                {
-                    "amount": (
-                        "Amount must be greater than zero."
-                    )
-                }
-            )
+            raise ValidationError({
+                "amount": "Amount must be greater than zero."
+            })
 
         if amount < cls.MIN_AMOUNT:
-            raise ValidationError(
-                {
-                    "amount": (
-                        f"Amount must be at least "
-                        f"{cls.MIN_AMOUNT}."
-                    )
-                }
-            )
+            raise ValidationError({
+                "amount": f"Amount must be at least {cls.MIN_AMOUNT}."
+            })
 
         if amount > cls.MAX_AMOUNT:
-            raise ValidationError(
-                {
-                    "amount": (
-                        f"Amount cannot exceed "
-                        f"{cls.MAX_AMOUNT}."
-                    )
-                }
-            )
+            raise ValidationError({
+                "amount": f"Amount cannot exceed {cls.MAX_AMOUNT}."
+            })
 
         return amount
 
-    # ==================================================
 
-    @classmethod
-    def _normalize_reference(cls, reference) -> str:
-        """
-        Coerce to a non-empty string, bounded by the
-        WalletTransaction.reference column length.
-        """
-
+    @staticmethod
+    def _normalize_reference(reference) -> str:
         if reference is None:
-            raise ValidationError(
-                {"reference": "Reference is required."}
-            )
+            raise ValidationError({
+                "reference": "Reference is required."
+            })
 
         reference = str(reference).strip()
 
         if not reference:
-            raise ValidationError(
-                {
-                    "reference": (
-                        "Reference cannot be empty."
-                    )
-                }
-            )
+            raise ValidationError({
+                "reference": "Reference cannot be empty."
+            })
 
         if len(reference) > 100:
-            raise ValidationError(
-                {
-                    "reference": (
-                        "Reference cannot exceed "
-                        "100 characters."
-                    )
-                }
-            )
+            raise ValidationError({
+                "reference": "Reference cannot exceed 100 characters."
+            })
 
         return reference

@@ -5,17 +5,19 @@ from rest_framework.permissions import IsAuthenticated
 
 from vendors.models import ProductImage
 from vendors.serializers.product import ProductImageSerializer
-from vendors.services.image_service import ProductImageService
 
 from vendors.views.product_manager import StoreManagerAccessMixin
 
 
 class StoreManagerProductImageListCreateView(
     StoreManagerAccessMixin,
-    generics.ListCreateAPIView,
+    generics.ListAPIView,
 ):
     """
-    List and add images for products in the manager's assigned store.
+    Read-only image listing for products in the manager's
+    assigned store.
+
+    Image creation and management are reserved for Vendors.
     """
 
     permission_classes = [IsAuthenticated]
@@ -36,33 +38,29 @@ class StoreManagerProductImageListCreateView(
             .order_by("display_order", "created_at")
         )
 
-    def perform_create(self, serializer):
-        image = ProductImageService.create_image(
-            product=self.get_product(),
-            validated_data=serializer.validated_data,
-        )
-
-        serializer.instance = image
-
 
 class StoreManagerProductImageDetailView(
     StoreManagerAccessMixin,
-    generics.RetrieveUpdateDestroyAPIView,
+    generics.RetrieveAPIView,
 ):
     """
-    Retrieve, update, or remove an image belonging to a product
-    in the manager's assigned store.
+    Read-only image detail for products in the manager's
+    assigned store.
+
+    Store Managers cannot create, update, or delete images.
     """
 
     permission_classes = [IsAuthenticated]
     serializer_class = ProductImageSerializer
 
     def get_queryset(self):
+        assignment = self.get_manager_assignment()
+
         return (
             ProductImage.objects
             .filter(
-                product__store_id=self.get_manager_assignment().store_id, # type: ignore
-                product__vendor_id=self.get_manager_assignment().vendor_id, # type: ignore
+                product__store_id=assignment.store_id,
+                product__vendor_id=assignment.vendor_id,
             )
             .select_related(
                 "product",
@@ -70,14 +68,3 @@ class StoreManagerProductImageDetailView(
                 "product__vendor",
             )
         )
-
-    def perform_update(self, serializer):
-        image = ProductImageService.update_image(
-            image=serializer.instance,
-            validated_data=serializer.validated_data,
-        )
-
-        serializer.instance = image
-
-    def perform_destroy(self, instance):
-        ProductImageService.delete_image(instance) # type: ignore

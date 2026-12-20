@@ -56,27 +56,3 @@ class HasAdminPermission(BasePermission):
 
         return user.has_perms(required)
 
-
-class IsSolidTrackAdmin(BasePermission):
-    """
-    Temporary compatibility permission for existing admin endpoints.
-
-    Retain this while migrating existing views to HasAdminPermission.
-    Do not use it for new administration endpoints.
-    """
-
-    message = (
-        "You do not have permission to access "
-        "SolidTrack administration."
-    )
-
-    def has_permission(self, request, view):
-        user = request.user
-
-        if not user or not user.is_authenticated:
-            return False
-
-        return (
-            user.is_superuser
-            or getattr(user, "role", None) == "ADMIN"
-        )

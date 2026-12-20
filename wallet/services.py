@@ -1,8 +1,9 @@
+
 """
 Refund orchestration for fulfillment failures.
 
-Refunds are written directly to WalletTransaction with a
-deterministic reference so retries cannot double-credit.
+RefundService calculates the refundable amount and delegates
+all wallet mutations to WalletService.
 
 Refund rules
 ------------
@@ -10,39 +11,37 @@ For a fulfillment that cannot be completed:
 
     refundable_subtotal = sum of subtotals of all
                           UNAVAILABLE items where
-                          is_perishable is False
+                          item.is_refundable is True
 
     refund              = refundable_subtotal
-                        + 100% of fulfillment's
-                          delivery_fee
-                        + 100% of fulfillment's
-                          service_fee
-                        + 100% of fulfillment's
-                          insurance_fee
-                        - fulfillment's discount_amount
+                        + 100% of fulfillment delivery_fee
+                        + 100% of fulfillment service_fee
+                        + 100% of fulfillment insurance_fee
+                        - fulfillment discount_amount
 
-Perishable items are excluded from the refund by policy.
+Perishable/non-refundable items are excluded according to
+the OrderItem.is_refundable policy.
+
 Fees are returned in full because the fulfillment did not
 complete and no delivery occurred.
+
+WalletService is the sole authority for wallet balance
+mutations and transaction creation.
 """
 
 import logging
 
 from decimal import Decimal
 
-from django.db import IntegrityError, transaction
-
 from order.models import OrderItem
-from wallet.models import WalletTransaction
+from wallet.service.wallet_service import WalletService
 
 
 logger = logging.getLogger(__name__)
 
 
 class RefundService:
-    """
-    Idempotent refund writer for fulfillment failures.
-    """
+    """Idempotent refund orchestration for failed fulfillments."""
 
     REFUND_REFERENCE_PREFIX = "REF-FULFILLMENT-"
 
@@ -51,7 +50,6 @@ class RefundService:
     # ==================================================
 
     @classmethod
-    @transaction.atomic
     def refund_fulfillment(
         cls,
         *,
@@ -61,9 +59,12 @@ class RefundService:
         """
         Refund the customer for a failed fulfillment.
 
-        Idempotent: repeated calls with the same fulfillment
-        return the existing WalletTransaction without
-        crediting again.
+        Repeated calls with the same fulfillment return the
+        original successful WalletTransaction without
+        crediting the wallet again.
+
+        Refunds are permitted even when the customer's wallet
+        is inactive. WalletService controls this exception.
 
         Returns:
             WalletTransaction | None
@@ -74,9 +75,7 @@ class RefundService:
             raise ValueError("Fulfillment is required.")
 
         if fulfillment.order is None:
-            raise ValueError(
-                "Fulfillment has no order."
-            )
+            raise ValueError("Fulfillment has no order.")
 
         customer = fulfillment.order.customer
 
@@ -84,42 +83,6 @@ class RefundService:
             raise ValueError(
                 "Fulfillment order has no customer."
             )
-
-        # --------------------------------------------------
-        # Resolve wallet without relying on reverse
-        # accessor semantics.
-        # --------------------------------------------------
-
-        from wallet.models import Wallet
-
-        wallet = (
-            Wallet.objects
-            .select_for_update(of=("self",))
-            .filter(user=customer)
-            .first()
-        )
-
-        if wallet is None:
-            raise ValueError(
-                "Customer does not have a wallet."
-            )
-
-        reference = cls._idempotency_reference(
-            fulfillment=fulfillment,
-        )
-
-        # --------------------------------------------------
-        # Idempotency: return existing refund if present.
-        # --------------------------------------------------
-
-        existing = (
-            WalletTransaction.objects
-            .filter(reference=reference)
-            .first()
-        )
-
-        if existing is not None:
-            return existing
 
         # --------------------------------------------------
         # Compute refund.
@@ -130,27 +93,22 @@ class RefundService:
         )
 
         if amount <= Decimal("0.00"):
-
             logger.info(
                 "Refund for fulfillment %s computed to zero "
-                "(refundable=%s, perishable=%s)",
+                "(refundable=%s, non_refundable=%s)",
                 fulfillment.pk,
                 breakdown["refundable_subtotal"],
                 breakdown["non_refundable_subtotal"],
             )
-
             return None
 
         # --------------------------------------------------
-        # Write the transaction.
-        #
-        # Wallet row is already locked above. Handle the
-        # narrow race where a concurrent worker created
-        # the same reference between our check and create.
+        # Build deterministic reference.
         # --------------------------------------------------
 
-        balance_before = wallet.balance
-        balance_after = balance_before + amount
+        reference = cls._idempotency_reference(
+            fulfillment=fulfillment,
+        )
 
         description = cls._build_description(
             fulfillment=fulfillment,
@@ -158,47 +116,30 @@ class RefundService:
             reason=reason,
         )
 
-        try:
+        # --------------------------------------------------
+        # Delegate the actual balance mutation and transaction
+        # creation to WalletService.
+        #
+        # WalletService handles:
+        # - Wallet row locking
+        # - Inactive-wallet refund exception
+        # - Reference-based idempotency
+        # - Conflicting reference rejection
+        # - Amount and balance limits
+        # - Transaction creation
+        # - Safe IntegrityError recovery
+        # --------------------------------------------------
 
-            transaction_row = (
-                WalletTransaction.objects.create(
-                    wallet=wallet,
-                    transaction_type=(
-                        WalletTransaction
-                        .TransactionType
-                        .REFUND
-                    ),
-                    amount=amount,
-                    balance_before=balance_before,
-                    balance_after=balance_after,
-                    reference=reference,
-                    description=description,
-                    status=(
-                        WalletTransaction
-                        .Status
-                        .SUCCESS
-                    ),
-                )
-            )
+        wallet = WalletService.get_or_create_wallet(
+            user=customer,
+        )
 
-        except IntegrityError:
-
-            # Another worker won the race. Return the
-            # existing row so the caller sees the same
-            # result as an idempotent replay.
-            existing = (
-                WalletTransaction.objects
-                .filter(reference=reference)
-                .first()
-            )
-
-            if existing is not None:
-                return existing
-
-            raise
-
-        wallet.balance = balance_after
-        wallet.save(update_fields=["balance"])
+        transaction_row = WalletService.refund(
+            wallet=wallet,
+            amount=amount,
+            reference=reference,
+            description=description,
+        )
 
         logger.info(
             "Refunded %s to wallet %s for fulfillment %s",
@@ -210,22 +151,22 @@ class RefundService:
         return transaction_row
 
     # ==================================================
-    # Computation
+    # Refund computation
     # ==================================================
 
     @classmethod
     def compute_refund(cls, *, fulfillment):
         """
-        Compute the refund amount and breakdown for a
-        fulfillment.
+        Compute the refund amount and its breakdown.
 
         Returns:
-            (amount, breakdown_dict)
+            tuple:
+                Decimal: refund amount
+                dict: refund calculation breakdown
         """
 
         unavailable_items = list(
-            OrderItem.objects
-            .filter(
+            OrderItem.objects.filter(
                 fulfillment=fulfillment,
                 fulfillment_status=(
                     OrderItem
@@ -239,7 +180,6 @@ class RefundService:
         non_refundable_subtotal = Decimal("0.00")
 
         for item in unavailable_items:
-
             subtotal = Decimal(str(item.subtotal))
 
             if item.is_refundable:
@@ -252,16 +192,19 @@ class RefundService:
         # --------------------------------------------------
 
         delivery_fee = Decimal(
-            str(fulfillment.delivery_fee or 0),
+            str(fulfillment.delivery_fee or 0)
         )
+
         service_fee = Decimal(
-            str(fulfillment.service_fee or 0),
+            str(fulfillment.service_fee or 0)
         )
+
         insurance_fee = Decimal(
-            str(fulfillment.insurance_fee or 0),
+            str(fulfillment.insurance_fee or 0)
         )
+
         discount_amount = Decimal(
-            str(fulfillment.discount_amount or 0),
+            str(fulfillment.discount_amount or 0)
         )
 
         fees_refunded = (
@@ -284,28 +227,28 @@ class RefundService:
         return amount, {
             "refundable_subtotal": (
                 refundable_subtotal.quantize(
-                    Decimal("0.01"),
+                    Decimal("0.01")
                 )
             ),
             "non_refundable_subtotal": (
                 non_refundable_subtotal.quantize(
-                    Decimal("0.01"),
+                    Decimal("0.01")
                 )
             ),
             "delivery_fee": delivery_fee.quantize(
-                Decimal("0.01"),
+                Decimal("0.01")
             ),
             "service_fee": service_fee.quantize(
-                Decimal("0.01"),
+                Decimal("0.01")
             ),
             "insurance_fee": insurance_fee.quantize(
-                Decimal("0.01"),
+                Decimal("0.01")
             ),
             "fees_refunded": fees_refunded.quantize(
-                Decimal("0.01"),
+                Decimal("0.01")
             ),
             "discount_amount": discount_amount.quantize(
-                Decimal("0.01"),
+                Decimal("0.01")
             ),
             "total": amount,
         }
@@ -316,7 +259,6 @@ class RefundService:
 
     @classmethod
     def _idempotency_reference(cls, *, fulfillment):
-
         return (
             f"{cls.REFUND_REFERENCE_PREFIX}"
             f"{fulfillment.pk}"
@@ -329,7 +271,6 @@ class RefundService:
         breakdown,
         reason,
     ):
-
         parts = [
             f"Refund for fulfillment {fulfillment.pk}",
         ]
@@ -346,14 +287,17 @@ class RefundService:
             breakdown["non_refundable_subtotal"]
             > Decimal("0.00")
         ):
-
             parts.append(
-                "Perishable items not refunded: "
+                "Non-refundable items: "
                 f"{breakdown['non_refundable_subtotal']}"
             )
 
         parts.append(
             f"Fees refunded: {breakdown['fees_refunded']}"
+        )
+
+        parts.append(
+            f"Discount deducted: {breakdown['discount_amount']}"
         )
 
         return " | ".join(parts)

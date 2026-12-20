@@ -4,10 +4,8 @@ from rest_framework.permissions import IsAdminUser, IsAuthenticated
 from rest_framework.response import Response
 
 from vendors.models import VendorProfile
-from vendors.serializers.vendors_profile import (
-    VendorProfileSerializer,
-    VendorVerificationSerializer,
-)
+from vendors.serializers.vendors_profile import VendorProfileSerializer, VendorVerificationSerializer
+
 
 
 class VendorProfileViewSet(viewsets.ModelViewSet):

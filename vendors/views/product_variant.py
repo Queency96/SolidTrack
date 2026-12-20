@@ -3,8 +3,8 @@ from django.db import transaction
 
 from rest_framework import generics
 from rest_framework.exceptions import NotFound
-from rest_framework.permissions import IsAuthenticated
 
+from accounts.permissions import IsApprovedVendor
 from vendors.models import Product, ProductVariant
 
 from vendors.serializers.product_variant import (
@@ -17,10 +17,10 @@ from vendors.serializers.product_variant import (
 class ProductVariantListCreateView(generics.ListCreateAPIView):
     """
     List and create variants belonging to the authenticated
-    vendor's product.
+    approved vendor's product.
     """
 
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsApprovedVendor]
 
     def get_serializer_class(self):
         if self.request.method == "POST":
@@ -62,7 +62,7 @@ class ProductVariantListCreateView(generics.ListCreateAPIView):
         if variant.is_default:
             ProductVariant.objects.filter(
                 product=product,
-                is_default=True, # type: ignore
+                is_default=True,
             ).exclude(
                 pk=variant.pk,
             ).update(
@@ -71,7 +71,7 @@ class ProductVariantListCreateView(generics.ListCreateAPIView):
 
         if not ProductVariant.objects.filter(
             product=product,
-            is_default=True, # type: ignore
+            is_default=True,
         ).exists():
             variant.is_default = True
             variant.save(
@@ -87,13 +87,13 @@ class ProductVariantDetailView(
 ):
     """
     Retrieve, update and delete variants belonging to the
-    authenticated vendor's product.
+    authenticated approved vendor's product.
 
     Vendor create/update serializers expose the internal
     low-stock threshold setting.
     """
 
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsApprovedVendor]
 
     def get_serializer_class(self):
         if self.request.method in ("PUT", "PATCH"):

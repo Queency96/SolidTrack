@@ -1689,3 +1689,256 @@ class AdministrationGranularPermissionTests(APITestCase):
 
         self.customer.refresh_from_db()
         self.assertEqual(self.customer.role, "CUSTOMER")
+
+
+
+class AdministrationGranularCouponPermissionTests(APITestCase):
+    def setUp(self):
+        self.staff = User.objects.create_user(
+            email="coupon-viewer@solidtrack.test",
+            phone_number="08055550101",
+            password="TestPassword123!",
+            role="CUSTOMER",
+            is_staff=True,
+        )
+
+        self.customer = User.objects.create_user(
+            email="coupon-permission-customer@solidtrack.test",
+            phone_number="08055550102",
+            password="TestPassword123!",
+            role="CUSTOMER",
+        )
+
+        self.view_coupons_permission = Permission.objects.get(
+            content_type__app_label="administration",
+            codename="view_coupons",
+        )
+
+        self.manage_coupons_permission = Permission.objects.get(
+            content_type__app_label="administration",
+            codename="manage_coupons",
+        )
+
+        self.coupon = Coupon.objects.create(
+            code="PERMISSION10",
+            name="Permission Test Coupon",
+            description="Coupon permission test",
+            discount_type=Coupon.DiscountType.PERCENTAGE,
+            discount_value=10,
+            currency="NGN",
+            minimum_order_amount=1000,
+            starts_at=timezone.now() - timedelta(days=1),
+            expires_at=timezone.now() + timedelta(days=30),
+            usage_limit=100,
+            usage_limit_per_customer=1,
+        )
+
+        self.order = Order.objects.create(
+            customer=self.customer,
+            order_number="ST-COUPON-PERM-001",
+        )
+
+        self.coupon_redemption = CouponRedemption.objects.create(
+            coupon=self.coupon,
+            order=self.order,
+            customer=self.customer,
+            discount_amount=100,
+            currency="NGN",
+        )
+
+        self.coupons_url = "/administration/coupons/"
+        self.redemptions_url = "/administration/coupon-redemptions/"
+
+    def authenticate_as(self, user):
+        self.client.force_authenticate(user=user)
+
+    def grant_view_permission(self):
+        self.staff.user_permissions.add(
+            self.view_coupons_permission,
+        )
+
+    def grant_manage_permission(self):
+        self.staff.user_permissions.add(
+            self.manage_coupons_permission,
+        )
+
+    def test_view_only_staff_can_list_coupons(self):
+        self.grant_view_permission()
+        self.authenticate_as(self.staff)
+
+        response = self.client.get(self.coupons_url)
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_200_OK,
+        )
+
+    def test_view_only_staff_can_retrieve_coupon(self):
+        self.grant_view_permission()
+        self.authenticate_as(self.staff)
+
+        response = self.client.get(
+            f"{self.coupons_url}{self.coupon.pk}/",
+        )
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_200_OK,
+        )
+
+    def test_view_only_staff_can_list_coupon_redemptions(self):
+        self.grant_view_permission()
+        self.authenticate_as(self.staff)
+
+        response = self.client.get(self.redemptions_url)
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_200_OK,
+        )
+
+    def test_view_only_staff_can_retrieve_coupon_redemption(self):
+        self.grant_view_permission()
+        self.authenticate_as(self.staff)
+
+        response = self.client.get(
+            f"{self.redemptions_url}{self.coupon_redemption.pk}/",
+        )
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_200_OK,
+        )
+
+    def test_view_only_staff_cannot_create_coupon(self):
+        self.grant_view_permission()
+        self.authenticate_as(self.staff)
+
+        now = timezone.now()
+
+        payload = {
+            "code": "VIEWONLY20",
+            "name": "View Only Coupon",
+            "discount_type": "PERCENTAGE",
+            "discount_value": "20.00",
+            "currency": "NGN",
+            "starts_at": (now - timedelta(hours=1)).isoformat(),
+            "expires_at": (now + timedelta(days=10)).isoformat(),
+        }
+
+        response = self.client.post(
+            self.coupons_url,
+            payload,
+            format="json",
+        )
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_403_FORBIDDEN,
+        )
+
+        self.assertFalse(
+            Coupon.objects.filter(code="VIEWONLY20").exists(),
+        )
+
+    def test_view_only_staff_cannot_update_coupon(self):
+        self.grant_view_permission()
+        self.authenticate_as(self.staff)
+
+        response = self.client.patch(
+            f"{self.coupons_url}{self.coupon.pk}/",
+            {"is_active": False},
+            format="json",
+        )
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_403_FORBIDDEN,
+        )
+
+        self.coupon.refresh_from_db()
+        self.assertTrue(self.coupon.is_active)
+
+    def test_manage_permission_allows_coupon_creation(self):
+        self.grant_manage_permission()
+        self.authenticate_as(self.staff)
+
+        now = timezone.now()
+
+        payload = {
+            "code": "MANAGE20",
+            "name": "Manage Permission Coupon",
+            "discount_type": "PERCENTAGE",
+            "discount_value": "20.00",
+            "currency": "NGN",
+            "starts_at": (now - timedelta(hours=1)).isoformat(),
+            "expires_at": (now + timedelta(days=10)).isoformat(),
+        }
+
+        response = self.client.post(
+            self.coupons_url,
+            payload,
+            format="json",
+        )
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_201_CREATED,
+        )
+
+        self.assertTrue(
+            Coupon.objects.filter(code="MANAGE20").exists(),
+        )
+
+    def test_manage_permission_allows_coupon_update(self):
+        self.grant_manage_permission()
+        self.authenticate_as(self.staff)
+
+        response = self.client.patch(
+            f"{self.coupons_url}{self.coupon.pk}/",
+            {"is_active": False},
+            format="json",
+        )
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_200_OK,
+        )
+
+        self.coupon.refresh_from_db()
+        self.assertFalse(self.coupon.is_active)
+
+    def test_non_staff_user_cannot_access_coupons_even_with_permission(self):
+        self.customer.user_permissions.add(
+            self.view_coupons_permission,
+        )
+
+        self.authenticate_as(self.customer)
+
+        response = self.client.get(self.coupons_url)
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_403_FORBIDDEN,
+        )
+
+    def test_non_staff_user_cannot_manage_coupons_even_with_permission(self):
+        self.customer.user_permissions.add(
+            self.manage_coupons_permission,
+        )
+
+        self.authenticate_as(self.customer)
+
+        response = self.client.patch(
+            f"{self.coupons_url}{self.coupon.pk}/",
+            {"is_active": False},
+            format="json",
+        )
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_403_FORBIDDEN,
+        )
+
+        self.coupon.refresh_from_db()
+        self.assertTrue(self.coupon.is_active)

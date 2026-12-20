@@ -1,20 +1,23 @@
+
 """
 Rider earning settlement service.
 
-Credits riders for completed assignments by writing a
-WalletTransaction directly, mirroring RefundService's
-pattern for money-out operations.
+Credits riders for completed assignments through WalletService.
 
-Every settlement is idempotent and keyed on a deterministic
-reference, so retries cannot double-credit.
+Every settlement uses a deterministic reference so retries
+cannot double-credit a rider.
 """
 
 import logging
 from decimal import Decimal
-from django.db import IntegrityError, transaction
+
+from django.core.exceptions import ValidationError
+from django.db import transaction
 from django.utils import timezone
+
 from riders.models import RiderEarning
-from wallet.models import Wallet, WalletTransaction
+from wallet.models import Wallet
+from wallet.service.wallet_service import WalletService
 
 
 logger = logging.getLogger(__name__)
@@ -22,7 +25,10 @@ logger = logging.getLogger(__name__)
 
 class RiderEarningService:
     """
-    Idempotent settlement writer for RiderEarning rows.
+    Idempotent settlement service for RiderEarning rows.
+
+    WalletService remains the sole authority for wallet
+    balance mutations and transaction creation.
     """
 
     SETTLEMENT_REFERENCE_PREFIX = "RIDER-EARNING-"
@@ -35,45 +41,53 @@ class RiderEarningService:
     @transaction.atomic
     def settle(cls, *, earning):
         """
-        Settle a single RiderEarning by crediting the rider's
-        wallet.
-
-        Idempotent: if the earning is already SETTLED, returns
-        the existing WalletTransaction without crediting again.
+        Settle one pending rider earning.
 
         Returns:
             WalletTransaction | None
-            None when the earning has zero net amount.
+
+            None when the earning cannot currently be settled,
+            has zero value, or has already been settled without
+            a linked wallet transaction.
         """
 
         if earning is None:
             raise ValueError("Earning is required.")
 
-        # --------------------------------------------------
-        # Lock the earning row.
-        # --------------------------------------------------
-
         earning = (
             RiderEarning.objects
             .select_for_update(of=("self",))
-            .select_related("rider", "assignment")
+            .select_related(
+                "rider",
+                "assignment",
+                "wallet_transaction",
+            )
             .get(pk=earning.pk)
         )
 
         # --------------------------------------------------
-        # Already settled — return existing transaction.
+        # Already settled.
         # --------------------------------------------------
 
         if earning.status == RiderEarning.Status.SETTLED:
 
-            if earning.wallet_transaction_id is not None:
-                return earning.wallet_transaction
+            if earning.wallet_transaction_id is None:
+                return None
 
-            return None
+            expected_reference = cls._settlement_reference(
+                earning=earning,
+            )
+
+            if earning.wallet_transaction.reference != expected_reference:
+                raise ValidationError(
+                    "The earning is linked to an unexpected "
+                    "wallet transaction."
+                )
+
+            return earning.wallet_transaction
 
         # --------------------------------------------------
-        # Only PENDING rows can be settled. FAILED rows
-        # must be reset to PENDING before retry.
+        # Only pending earnings can be settled.
         # --------------------------------------------------
 
         if earning.status != RiderEarning.Status.PENDING:
@@ -83,30 +97,27 @@ class RiderEarningService:
                 earning.pk,
                 earning.status,
             )
+
             return None
 
         rider = earning.rider
 
         # --------------------------------------------------
-        # Resolve wallet by explicit query.
+        # Check wallet existence.
+        #
+        # Missing wallets remain retryable. Do not permanently
+        # fail an earning because wallet provisioning may be
+        # temporarily unavailable.
         # --------------------------------------------------
 
-        wallet = (
-            Wallet.objects
-            .select_for_update(of=("self",))
-            .filter(user=rider)
-            .first()
-        )
+        wallet = Wallet.objects.filter(
+            user=rider,
+        ).first()
 
         if wallet is None:
 
-            cls._mark_failed(
-                earning=earning,
-                reason="Rider does not have a wallet.",
-            )
-
             logger.warning(
-                "Rider %s has no wallet; earning %s FAILED.",
+                "Rider %s has no wallet; earning %s remains PENDING.",
                 rider.pk,
                 earning.pk,
             )
@@ -114,14 +125,14 @@ class RiderEarningService:
             return None
 
         # --------------------------------------------------
-        # Zero-value earning — mark settled without a
-        # wallet transaction.
+        # Zero-value earning.
         # --------------------------------------------------
 
         if earning.net_amount <= Decimal("0.00"):
 
             earning.status = RiderEarning.Status.SETTLED
             earning.settled_at = timezone.now()
+
             earning.save(
                 update_fields=[
                     "status",
@@ -133,104 +144,37 @@ class RiderEarningService:
             return None
 
         # --------------------------------------------------
-        # Idempotency reference.
+        # Deterministic reference.
         # --------------------------------------------------
 
-        reference = cls._settlement_reference(earning=earning)
-
-        existing = (
-            WalletTransaction.objects
-            .filter(reference=reference)
-            .first()
+        reference = cls._settlement_reference(
+            earning=earning,
         )
 
-        if existing is not None:
-
-            # Link the existing transaction to the earning
-            # and mark SETTLED — covers the race where
-            # another worker wrote the row but crashed
-            # before updating the earning.
-            earning.status = RiderEarning.Status.SETTLED
-            earning.settled_at = timezone.now()
-            earning.wallet_transaction = existing
-            earning.save(
-                update_fields=[
-                    "status",
-                    "settled_at",
-                    "wallet_transaction",
-                    "updated_at",
-                ],
-            )
-
-            return existing
+        description = (
+            f"Delivery earnings for assignment "
+            f"{earning.assignment_id}"
+        )
 
         # --------------------------------------------------
-        # Write the transaction.
+        # Credit through WalletService.
         # --------------------------------------------------
 
-        balance_before = wallet.balance
-        balance_after = balance_before + earning.net_amount
-
-        try:
-
-            transaction_row = WalletTransaction.objects.create(
-                wallet=wallet,
-                transaction_type=(
-                    WalletTransaction.TransactionType.CREDIT
-                ),
-                amount=earning.net_amount,
-                balance_before=balance_before,
-                balance_after=balance_after,
-                reference=reference,
-                description=(
-                    f"Delivery earnings for assignment "
-                    f"{earning.assignment_id}"
-                ),
-                status=WalletTransaction.Status.SUCCESS,
-            )
-
-        except IntegrityError:
-
-            # Another worker won the race. Link and mark
-            # settled against the existing row.
-            existing = (
-                WalletTransaction.objects
-                .filter(reference=reference)
-                .first()
-            )
-
-            if existing is not None:
-
-                earning.status = RiderEarning.Status.SETTLED
-                earning.settled_at = timezone.now()
-                earning.wallet_transaction = existing
-                earning.save(
-                    update_fields=[
-                        "status",
-                        "settled_at",
-                        "wallet_transaction",
-                        "updated_at",
-                    ],
-                )
-
-                return existing
-
-            raise
+        wallet_transaction = WalletService.credit(
+            wallet=wallet,
+            amount=earning.net_amount,
+            reference=reference,
+            description=description,
+        )
 
         # --------------------------------------------------
-        # Credit the wallet balance.
-        # --------------------------------------------------
-
-        wallet.balance = balance_after
-        wallet.save(update_fields=["balance"])
-
-        # --------------------------------------------------
-        # Mark the earning settled.
+        # Mark earning settled atomically with wallet credit.
         # --------------------------------------------------
 
         earning.status = RiderEarning.Status.SETTLED
         earning.settled_at = timezone.now()
-        earning.wallet_transaction = transaction_row
+        earning.wallet_transaction = wallet_transaction
+
         earning.save(
             update_fields=[
                 "status",
@@ -247,7 +191,7 @@ class RiderEarningService:
             earning.pk,
         )
 
-        return transaction_row
+        return wallet_transaction
 
     # ==================================================
     # Helpers
@@ -255,21 +199,7 @@ class RiderEarningService:
 
     @classmethod
     def _settlement_reference(cls, *, earning):
-
         return (
             f"{cls.SETTLEMENT_REFERENCE_PREFIX}"
             f"{earning.pk}"
-        )
-
-    @staticmethod
-    def _mark_failed(*, earning, reason):
-
-        earning.status = RiderEarning.Status.FAILED
-        earning.failure_reason = str(reason)[:1000]
-        earning.save(
-            update_fields=[
-                "status",
-                "failure_reason",
-                "updated_at",
-            ],
         )

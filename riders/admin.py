@@ -1,11 +1,42 @@
 
 from django.contrib import admin
+from riders.models import PlatformCommission, RiderEarning, RiderEmergencyAlert, RiderProfile
 
-from riders.models import (
-    PlatformCommission,
-    RiderEarning,
-    RiderEmergencyAlert,
-)
+
+
+@admin.register(RiderProfile)
+class RiderProfileAdmin(admin.ModelAdmin):
+    list_display = (
+        "user",
+        "vehicle_type",
+        "vehicle_plate_number",
+        "verification_status",
+        "approved_by",
+        "approved_at",
+        "created_at",
+    )
+
+    list_filter = (
+        "verification_status",
+        "vehicle_type",
+    )
+
+    search_fields = (
+        "user__email",
+        "user__phone",
+        "vehicle_plate_number",
+        "nin",
+    )
+
+    readonly_fields = (
+        "id",
+        "approved_by",
+        "approved_at",
+        "created_at",
+        "updated_at",
+    )
+
+    ordering = ("-created_at",)
 
 
 # ==================================================

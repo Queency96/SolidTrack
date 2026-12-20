@@ -1,13 +1,6 @@
 from rest_framework import serializers
-
-from vendors.models import (
-    ProductOption,
-    ProductOptionValue,
-    ProductVariant,
-)
-from vendors.models.product_variant_option_value import (
-    ProductVariantOptionValue,
-)
+from vendors.models import ProductOption, ProductOptionValue, ProductVariant
+from vendors.models.product_variant_option_value import ProductVariantOptionValue
 
 
 # ============================================================

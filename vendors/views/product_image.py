@@ -1,40 +1,23 @@
+
 from rest_framework import generics
 from rest_framework.exceptions import NotFound
-from rest_framework.permissions import IsAuthenticated
 
+from accounts.permissions import IsApprovedVendor
 from vendors.models import Product, ProductImage
 from vendors.serializers.product import ProductImageSerializer
 from vendors.services import ProductImageService
 
 
-class ProductImageListCreateView(
-    generics.ListCreateAPIView
-):
+class ProductImageListCreateView(generics.ListCreateAPIView):
     """
     List and create images for a vendor-owned product.
 
-    GET:
-        Return all images belonging to the specified product.
-        Returns 404 when the product is missing or not owned
-        by the authenticated vendor.
-
-    POST:
-        Create a new image for the specified product.
-
-    Image lifecycle rules such as:
-        - primary image handling
-        - ensuring a primary image exists
-        - primary image replacement
-
-    are delegated to ProductImageService.
+    Only approved vendors can manage images belonging to
+    their own products.
     """
 
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsApprovedVendor]
     serializer_class = ProductImageSerializer
-
-    # ----------------------------------------------------------
-    # Product
-    # ----------------------------------------------------------
 
     def get_product(self):
         """
@@ -55,17 +38,9 @@ class ProductImageListCreateView(
 
         return self._product
 
-    # ----------------------------------------------------------
-    # Queryset
-    # ----------------------------------------------------------
-
     def get_queryset(self):
         """
         Return images belonging to the vendor-owned product.
-
-        Returns an empty queryset when the product is missing.
-        The list() override raises 404 for GET requests so the
-        endpoint is consistent with POST.
         """
 
         product = self.get_product()
@@ -75,29 +50,21 @@ class ProductImageListCreateView(
 
         return (
             ProductImage.objects
-            .filter(product_id=product.pk) # type: ignore
+            .filter(product_id=product.pk)
             .select_related("product")
             .order_by("display_order", "created_at")
         )
 
-    # ----------------------------------------------------------
-    # List (GET) — 404 consistency with POST
-    # ----------------------------------------------------------
-
     def list(self, request, *args, **kwargs):
         """
-        Return 404 when the parent product is missing or not
-        owned by the authenticated vendor.
+        Return 404 when the product is missing or not owned
+        by the authenticated vendor.
         """
 
         if self.get_product() is None:
             raise NotFound("Product not found.")
 
         return super().list(request, *args, **kwargs)
-
-    # ----------------------------------------------------------
-    # Create
-    # ----------------------------------------------------------
 
     def perform_create(self, serializer):
         """
@@ -118,15 +85,13 @@ class ProductImageListCreateView(
         serializer.instance = image
 
 
-class ProductImageDetailView(
-    generics.RetrieveUpdateDestroyAPIView
-):
+class ProductImageDetailView(generics.RetrieveUpdateDestroyAPIView):
     """
     Retrieve, update, or delete an image belonging to a
     vendor-owned product.
     """
 
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsApprovedVendor]
     serializer_class = ProductImageSerializer
 
     def get_queryset(self):

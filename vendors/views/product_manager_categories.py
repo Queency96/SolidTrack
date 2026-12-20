@@ -82,13 +82,15 @@ class StoreManagerCategoryOptionsView(
     """
     Retrieve active category options.
 
-    Only active categories and active category options
-    are exposed to store managers.
+    Only authenticated Store Managers with an active assignment
+    can access active categories and category options.
     """
 
     permission_classes = [IsAuthenticated]
 
     def get(self, request, category_slug):
+        self.get_manager_assignment()
+
         category = get_object_or_404(
             ProductCategory.objects.filter(is_active=True),
             slug=category_slug,
@@ -97,7 +99,7 @@ class StoreManagerCategoryOptionsView(
         category_options = (
             CategoryOption.objects
             .filter(
-                category_id=category.pk, # type: ignore
+                category_id=category.pk,  # type: ignore
                 is_active=True,
             )
             .only(

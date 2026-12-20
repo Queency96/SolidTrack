@@ -23,6 +23,13 @@ from vendors.models import (
     VendorStore,
 )
 
+from django.contrib import admin
+from django.test import RequestFactory
+
+from accounts.admin import CustomUserAdmin
+from administration.models import ActivityLog
+from wallet.models import WalletTransaction
+
 
 class StoreManagerTestMixin:
     """Shared fixtures for Store Manager tests."""
@@ -809,3 +816,223 @@ class EmailOutboxTaskTests(TestCase):
         self.assertEqual(outbox.status, "PENDING")
         self.assertEqual(outbox.attempts, 0)
         dispatch.assert_called_once_with(str(outbox.pk))
+
+
+
+class UserAnonymizationAdminTests(TestCase):
+
+    def setUp(self):
+        self.request_factory = RequestFactory()
+
+        self.admin_user = User.objects.create_user(
+            email="admin@example.com",
+            password="AdminPassword123!",
+            phone_number="08090000001",
+            first_name="System",
+            last_name="Administrator",
+            is_staff=True,
+            is_superuser=True,
+        )
+
+        self.target_user = User.objects.create_user(
+            email="customer@example.com",
+            password="CustomerPassword123!",
+            phone_number="08090000002",
+            first_name="John",
+            last_name="Customer",
+        )
+
+        self.model_admin = CustomUserAdmin(User, admin.site)
+
+    def run_anonymization(self, user):
+        request = self.request_factory.post(
+            "/admin/accounts/user/"
+        )
+        request.user = self.admin_user
+
+        queryset = User.objects.filter(pk=user.pk)
+
+        # Avoid requiring Django's message storage in this direct
+        # admin-action test.
+        with patch.object(self.model_admin, "message_user"):
+            self.model_admin.anonymize_selected_users(
+                request,
+                queryset,
+            )
+
+    def test_anonymization_preserves_wallet_and_transactions(self):
+        wallet = self.target_user.wallet
+        wallet.balance = Decimal("1250.50")
+        wallet.save(update_fields=["balance"])
+
+        transaction_record = WalletTransaction.objects.create(
+            wallet=wallet,
+            transaction_type=WalletTransaction.TransactionType.CREDIT,
+            amount=Decimal("1250.50"),
+            balance_before=Decimal("0.00"),
+            balance_after=Decimal("1250.50"),
+            reference="ANONYMIZATION-TEST-001",
+            description="Test wallet credit",
+            status=WalletTransaction.Status.SUCCESS,
+        )
+
+        original_email = self.target_user.email
+        original_phone = self.target_user.phone_number
+        original_wallet_id = wallet.pk
+
+        self.run_anonymization(self.target_user)
+
+        self.target_user.refresh_from_db()
+        wallet.refresh_from_db()
+        transaction_record.refresh_from_db()
+
+        # Account must be anonymised and deactivated.
+        self.assertNotEqual(
+            self.target_user.email,
+            original_email,
+        )
+        self.assertNotEqual(
+            self.target_user.phone_number,
+            original_phone,
+        )
+        self.assertEqual(
+            self.target_user.first_name,
+            "Anonymized",
+        )
+        self.assertEqual(
+            self.target_user.last_name,
+            "User",
+        )
+        self.assertFalse(self.target_user.is_active)
+
+        # The original wallet must remain intact.
+        self.assertEqual(
+            self.target_user.wallet.pk,
+            original_wallet_id,
+        )
+        self.assertEqual(
+            wallet.balance,
+            Decimal("1250.50"),
+        )
+
+        # The original transaction must remain intact.
+        self.assertEqual(
+            WalletTransaction.objects.filter(
+                wallet=wallet,
+            ).count(),
+            1,
+        )
+        self.assertEqual(
+            transaction_record.reference,
+            "ANONYMIZATION-TEST-001",
+        )
+        self.assertEqual(
+            transaction_record.amount,
+            Decimal("1250.50"),
+        )
+        self.assertEqual(
+            transaction_record.balance_before,
+            Decimal("0.00"),
+        )
+        self.assertEqual(
+            transaction_record.balance_after,
+            Decimal("1250.50"),
+        )
+
+    def test_original_email_and_phone_can_be_reused(self):
+        original_email = self.target_user.email
+        original_phone = self.target_user.phone_number
+
+        self.run_anonymization(self.target_user)
+
+        self.target_user.refresh_from_db()
+
+        new_user = User.objects.create_user(
+            email=original_email,
+            password="NewCustomerPassword123!",
+            phone_number=original_phone,
+            first_name="John",
+            last_name="Customer",
+        )
+
+        self.assertNotEqual(
+            new_user.pk,
+            self.target_user.pk,
+        )
+
+        self.assertEqual(
+            new_user.email,
+            original_email,
+        )
+        self.assertEqual(
+            new_user.phone_number,
+            original_phone,
+        )
+
+        # The new registration receives its own wallet.
+        self.assertNotEqual(
+            new_user.wallet.pk,
+            self.target_user.wallet.pk,
+        )
+
+    def test_anonymization_creates_administration_activity_log(self):
+        self.run_anonymization(self.target_user)
+
+        log = ActivityLog.objects.get(
+            action="USER_ANONYMIZED",
+            target_entity_id=str(self.target_user.pk),
+        )
+
+        self.assertEqual(
+            log.actor,
+            self.admin_user,
+        )
+        self.assertEqual(
+            log.category,
+            "USER_MANAGEMENT",
+        )
+        self.assertEqual(
+            log.target_entity_type,
+            "User",
+        )
+        self.assertTrue(
+            any(
+                item["field"] == "wallet_and_financial_records"
+                and item["operation"] == "preserved"
+                for item in log.changes
+            )
+        )
+
+    def test_superuser_account_cannot_be_anonymized(self):
+        protected_user = User.objects.create_user(
+            email="protected@example.com",
+            password="ProtectedPassword123!",
+            phone_number="08090000003",
+            is_staff=True,
+            is_superuser=True,
+        )
+
+        original_email = protected_user.email
+        original_phone = protected_user.phone_number
+
+        self.run_anonymization(protected_user)
+
+        protected_user.refresh_from_db()
+
+        self.assertEqual(
+            protected_user.email,
+            original_email,
+        )
+        self.assertEqual(
+            protected_user.phone_number,
+            original_phone,
+        )
+        self.assertTrue(protected_user.is_active)
+        self.assertTrue(protected_user.is_superuser)
+
+        self.assertFalse(
+            ActivityLog.objects.filter(
+                action="USER_ANONYMIZED",
+                target_entity_id=str(protected_user.pk),
+            ).exists()
+        )

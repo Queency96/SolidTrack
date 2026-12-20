@@ -1,3 +1,4 @@
+
 """
 Wallet-related Celery tasks.
 
@@ -32,6 +33,17 @@ def settle_rider_earnings(self):
     Credit riders for their pending earning ledger entries.
 
     Runs every 15 minutes via Celery beat.
+
+    Individual failures are logged while the remaining batch
+    continues processing.
+
+    If any settlement raises an exception, the first exception
+    is re-raised after processing the batch. This activates
+    Celery's configured automatic retry mechanism.
+
+    Previously settled earnings are safe to process again
+    because RiderEarningService uses deterministic references
+    and idempotent wallet transactions.
     """
 
     from riders.models import RiderEarning
@@ -54,39 +66,52 @@ def settle_rider_earnings(self):
     skipped = 0
     failed = 0
 
+    first_error = None
+
     for earning in candidates.iterator():
 
         try:
-            result = RiderEarningService.settle(earning=earning)
+            RiderEarningService.settle(
+                earning=earning,
+            )
 
-            # Refresh to check the outcome.
             earning.refresh_from_db(
                 fields=["status"],
             )
 
             if earning.status == RiderEarning.Status.SETTLED:
                 settled += 1
+
             elif earning.status == RiderEarning.Status.FAILED:
                 failed += 1
+
             else:
                 skipped += 1
 
-        except Exception:
+        except Exception as exc:
 
             logger.exception(
                 "Settlement task failed for earning %s.",
                 earning.pk,
             )
+
             failed += 1
 
-    if settled or failed:
-        logger.info(
-            "Rider earnings settlement: settled=%s "
-            "failed=%s skipped=%s",
-            settled,
-            failed,
-            skipped,
-        )
+            if first_error is None:
+                first_error = exc
+
+    logger.info(
+        "Rider earnings settlement: settled=%s "
+        "failed=%s skipped=%s",
+        settled,
+        failed,
+        skipped,
+    )
+
+    # Allow Celery's autoretry_for configuration to handle
+    # transient settlement failures.
+    if first_error is not None:
+        raise first_error
 
     return {
         "settled": settled,

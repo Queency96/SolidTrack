@@ -532,3 +532,74 @@ class StoreManagerInventoryTests(TestCase):
         self.set_variant_stock(0)
 
         self.assertEqual(self.low_stock_notifications().count(), 0)
+
+    # --------------------------------------------------------
+    # STORE MANAGER PRODUCT ACCESS RESTRICTION TESTS
+    # --------------------------------------------------------
+
+    def manager_products_url(self):
+        return "/vendors/manager/products/"
+
+    def manager_product_detail_url(self, product=None):
+        product = product or self.product
+        return f"/vendors/manager/products/{product.pk}/"
+
+    def test_manager_can_list_products_in_assigned_store(self):
+        response = self.client.get(self.manager_products_url())
+
+        self.assertEqual(response.status_code, 200)
+
+    def test_manager_can_retrieve_product_details(self):
+        response = self.client.get(self.manager_product_detail_url())
+
+        self.assertEqual(response.status_code, 200)
+
+    def test_manager_cannot_create_products(self):
+        response = self.client.post(
+            self.manager_products_url(),
+            {
+                "name": "Manager Created Product",
+                "sku": "MANAGER-CREATED-001",
+                "price": "500.00",
+                "store": str(self.store.pk),
+                "category": str(self.category.pk),
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 405)
+        self.assertFalse(
+            Product.objects.filter(
+                sku="MANAGER-CREATED-001",
+            ).exists()
+        )
+
+    def test_manager_cannot_update_product_details(self):
+        original_name = self.product.name
+        original_price = self.product.price
+
+        response = self.client.patch(
+            self.manager_product_detail_url(),
+            {
+                "name": "Manager Modified Product",
+                "price": "2500.00",
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 405)
+
+        self.product.refresh_from_db()
+        self.assertEqual(self.product.name, original_name)
+        self.assertEqual(self.product.price, original_price)
+
+    def test_manager_cannot_delete_products(self):
+        response = self.client.delete(
+            self.manager_product_detail_url(),
+        )
+
+        self.assertEqual(response.status_code, 405)
+
+        self.product.refresh_from_db()
+        self.assertTrue(self.product.is_active)
+        self.assertTrue(self.product.is_published)

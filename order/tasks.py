@@ -208,7 +208,7 @@ def retry_failed_refunds(self):
     Runs every 15 minutes via Celery beat.
     """
 
-    from common.services.refund_service import RefundService
+    from wallet.services import RefundService
     from deliveries.models import DeliveryAssignment  # noqa: F401
 
     cutoff = timezone.now() - timedelta(

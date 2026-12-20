@@ -1,7 +1,8 @@
+
 from rest_framework import generics
 from rest_framework.exceptions import NotFound
-from rest_framework.permissions import IsAuthenticated
 
+from accounts.permissions import IsApprovedVendor
 from vendors.models import (
     Product,
     ProductOption,
@@ -11,7 +12,6 @@ from vendors.serializers.product_option import (
     ProductOptionSerializer,
     ProductOptionValueSerializer,
 )
-from vendors.services import ProductOptionService
 
 
 # ==========================================================
@@ -21,10 +21,10 @@ from vendors.services import ProductOptionService
 class VendorProductOptionListCreateView(generics.ListCreateAPIView):
     """
     List and create ProductOption objects belonging to the
-    authenticated vendor's products.
+    authenticated approved vendor's products.
     """
 
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsApprovedVendor]
     serializer_class = ProductOptionSerializer
 
     def get_queryset(self):
@@ -36,7 +36,7 @@ class VendorProductOptionListCreateView(generics.ListCreateAPIView):
             .order_by("sort_order", "name")
         )
 
-        product_id = self.request.query_params.get("product") # type: ignore
+        product_id = self.request.query_params.get("product")
 
         if product_id:
             queryset = queryset.filter(product_id=product_id)
@@ -54,7 +54,6 @@ class VendorProductOptionListCreateView(generics.ListCreateAPIView):
         if product_value is None:
             raise NotFound("Product is required.")
 
-        # Normalize instance or PK to a raw PK value.
         product_pk = getattr(product_value, "pk", product_value)
 
         product = (
@@ -79,10 +78,10 @@ class VendorProductOptionListCreateView(generics.ListCreateAPIView):
 class VendorProductOptionDetailView(generics.RetrieveUpdateDestroyAPIView):
     """
     Retrieve, update, or delete a ProductOption belonging
-    to a product owned by the authenticated vendor.
+    to a product owned by the authenticated approved vendor.
     """
 
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsApprovedVendor]
     serializer_class = ProductOptionSerializer
 
     def get_queryset(self):
@@ -109,18 +108,22 @@ class VendorProductOptionValueListCreateView(generics.ListCreateAPIView):
     Optional filtering: ?option=<option_uuid>
     """
 
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsApprovedVendor]
     serializer_class = ProductOptionValueSerializer
 
     def get_queryset(self):
         queryset = (
             ProductOptionValue.objects
-            .filter(option__product__vendor__user=self.request.user) # type: ignore
-            .select_related("option", "option__product", "option__product__vendor")
+            .filter(option__product__vendor__user=self.request.user)
+            .select_related(
+                "option",
+                "option__product",
+                "option__product__vendor",
+            )
             .order_by("sort_order", "name")
         )
 
-        option_id = self.request.query_params.get("option") # type: ignore
+        option_id = self.request.query_params.get("option")
 
         if option_id:
             queryset = queryset.filter(option_id=option_id)
@@ -138,7 +141,6 @@ class VendorProductOptionValueListCreateView(generics.ListCreateAPIView):
         if option_value is None:
             raise NotFound("Product option is required.")
 
-        # Normalize instance or PK to a raw PK value.
         option_pk = getattr(option_value, "pk", option_value)
 
         option = (
@@ -165,14 +167,18 @@ class VendorProductOptionValueDetailView(generics.RetrieveUpdateDestroyAPIView):
     Retrieve, update, or delete a ProductOptionValue.
     """
 
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsApprovedVendor]
     serializer_class = ProductOptionValueSerializer
 
     def get_queryset(self):
         return (
             ProductOptionValue.objects
-            .filter(option__product__vendor__user=self.request.user) # type: ignore
-            .select_related("option", "option__product", "option__product__vendor")
+            .filter(option__product__vendor__user=self.request.user)
+            .select_related(
+                "option",
+                "option__product",
+                "option__product__vendor",
+            )
             .order_by("sort_order", "name")
         )
 

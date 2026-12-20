@@ -181,7 +181,7 @@ class AdminRefundRetryView(generics.GenericAPIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        from common.services.refund_service import RefundService
+        from wallet.services import RefundService
 
         transaction_row = RefundService.refund_fulfillment(
             fulfillment=fulfillment,

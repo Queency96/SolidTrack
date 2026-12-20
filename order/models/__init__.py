@@ -13,6 +13,5 @@ __all__ = [
   'OrderPayment',
   'Order',
   'Package',
-  'OrderItem',
   "PackageItem",
 ]

@@ -731,7 +731,10 @@ class RiderWithdrawalService:
         description,
     ):
         """
-        Credit the reserved amount back to the rider.
+        Return previously reserved funds to the rider.
+
+        This is a system-generated refund, so WalletService.refund()
+        must be used instead of WalletService.credit().
 
         WalletService enforces row locking and idempotency.
         This method must be called inside an atomic block.
@@ -749,14 +752,11 @@ class RiderWithdrawalService:
             user=withdrawal.rider,
         )
 
-        release = WalletService.credit(
+        release = WalletService.refund(
             wallet=wallet,
             amount=withdrawal.amount,
             reference=cls._release_reference(withdrawal),
             description=description,
-            transaction_type=(
-                WalletTransaction.TransactionType.REFUND
-            ),
         )
 
         withdrawal.release_transaction = release

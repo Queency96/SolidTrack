@@ -22,6 +22,7 @@ from .serializers import CouponSerializer, CouponRedemptionSerializer
 logger = logging.getLogger(__name__)
 
 
+
 class CouponAdminPermissionMixin:
     """
     Select the appropriate granular coupon permission
@@ -35,9 +36,7 @@ class CouponAdminPermissionMixin:
     """
 
     def get_permissions(self):
-        permissions = super().get_permissions()
-
-        required_permission = (
+        self.required_permission = (
             "administration.manage_coupons"
             if self.request.method in (
                 "POST",
@@ -48,11 +47,7 @@ class CouponAdminPermissionMixin:
             else "administration.view_coupons"
         )
 
-        for permission in permissions:
-            if isinstance(permission, HasAdminPermission):
-                permission.required_permission = required_permission
-
-        return permissions
+        return super().get_permissions()
 
 
 def log_coupon_action(request, action, coupon, changes=None):

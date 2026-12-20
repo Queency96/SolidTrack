@@ -1,9 +1,9 @@
+
 from rest_framework.permissions import BasePermission
+
 from .models import User
 from vendors.models import VendorProfile
 from riders.models import RiderProfile
-
-
 
 
 class IsCustomer(BasePermission):
@@ -38,22 +38,57 @@ class IsAdmin(BasePermission):
         )
 
 
-
 class IsApprovedVendor(BasePermission):
+    """
+    Allows access only to authenticated vendors whose
+    vendor profiles have been approved.
+    """
+
+    message = "Only approved vendors can access this resource."
+
     def has_permission(self, request, view):
+        user = request.user
+
+        if not user.is_authenticated:
+            return False
+
+        if user.role != User.Roles.VENDOR:
+            return False
+
+        vendor_profile = getattr(user, "vendor_profile", None)
+
+        if vendor_profile is None:
+            return False
 
         return (
-            request.user.role == User.Roles.VENDOR
-            and request.user.vendor_profile.verification_status
+            vendor_profile.verification_status
             == VendorProfile.VerificationStatus.APPROVED
         )
 
 
 class IsApprovedRider(BasePermission):
+    """
+    Allows access only to authenticated riders whose
+    rider profiles have been approved.
+    """
+
+    message = "Only approved riders can access this resource."
+
     def has_permission(self, request, view):
+        user = request.user
+
+        if not user.is_authenticated:
+            return False
+
+        if user.role != User.Roles.RIDER:
+            return False
+
+        rider_profile = getattr(user, "rider_profile", None)
+
+        if rider_profile is None:
+            return False
 
         return (
-            request.user.role == User.Roles.RIDER
-            and request.user.rider_profile.verification_status
+            rider_profile.verification_status
             == RiderProfile.VerificationStatus.APPROVED
         )
