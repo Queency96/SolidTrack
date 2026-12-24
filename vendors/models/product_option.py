@@ -182,11 +182,19 @@ class ProductOption(models.Model):
 
     @property
     def variant_count(self):
+        """
+        Return the number of distinct product variants
+        using any value belonging to this option.
+        """
 
         return (
             self.values
-            .filter(variant_values__isnull=False)
-            .values("variant_values__variant")
+            .filter(
+                variant_links__isnull=False,
+            )
+            .values(
+                "variant_links__variant",
+            )
             .distinct()
             .count()
         )

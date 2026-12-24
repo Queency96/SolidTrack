@@ -1,6 +1,7 @@
-from rest_framework import generics
-from rest_framework.permissions import IsAuthenticated
 
+from rest_framework import generics
+
+from accounts.permissions import IsApprovedVendor
 from vendors.models.product_variant_option_value import (
     ProductVariantOptionValue,
 )
@@ -21,22 +22,13 @@ class ProductVariantOptionValueDetailView(
     DELETE:
         Remove the option value assignment from the variant.
 
-    Important:
-        Deleting this object only removes the relationship between
-        the ProductVariant and ProductOptionValue.
-
-        It does NOT delete:
-            - the ProductOptionValue
-            - the ProductOption
-            - the ProductVariant
-            - the Product
+    Deleting this object only removes the relationship between
+    the ProductVariant and ProductOptionValue. It does not delete
+    the option value, option, variant, or product.
     """
 
     serializer_class = ProductVariantOptionValueSerializer
-
-    permission_classes = [
-        IsAuthenticated,
-    ]
+    permission_classes = [IsApprovedVendor]
 
     queryset = (
         ProductVariantOptionValue.objects
@@ -52,14 +44,9 @@ class ProductVariantOptionValueDetailView(
 
     def get_queryset(self):
         """
-        Restrict access to assignments belonging to products
-        owned by the authenticated vendor.
-
-        The ownership check is performed at the database level.
+        Restrict assignments to products owned by the
+        authenticated vendor.
         """
-
-        queryset = super().get_queryset()
-
-        return queryset.filter(
+        return super().get_queryset().filter(
             variant__product__vendor__user=self.request.user,
         )

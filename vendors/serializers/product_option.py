@@ -1,31 +1,39 @@
+
 from rest_framework import serializers
-from vendors.models import ProductOption, ProductOptionValue, ProductVariant
-from vendors.models.product_variant_option_value import ProductVariantOptionValue
+
+from vendors.models import (
+    ProductOption,
+    ProductOptionValue,
+    ProductVariant,
+)
+from vendors.models.product_variant_option_value import (
+    ProductVariantOptionValue,
+)
 
 
 # ============================================================
 # Product Option Value Serializer
 # ============================================================
 
-class ProductOptionValueSerializer(
-    serializers.ModelSerializer,
-):
+class ProductOptionValueSerializer(serializers.ModelSerializer):
     """
     Serializer for ProductOptionValue.
 
     Used primarily for vendor/internal product management
     and product option representations.
-
-    Variant statistics and availability are read-only
-    computed properties from the model.
     """
+
+    option = serializers.CharField(
+        source="option_id",
+        read_only=True,
+    )
 
     option_name = serializers.CharField(
         source="option.name",
         read_only=True,
     )
 
-    product_id = serializers.UUIDField(
+    product_id = serializers.CharField(
         source="option.product_id",
         read_only=True,
     )
@@ -46,33 +54,14 @@ class ProductOptionValueSerializer(
         model = ProductOptionValue
 
         fields = [
-            # ------------------------------------------------
-            # Identity
-            # ------------------------------------------------
-
             "id",
-
-            # ------------------------------------------------
-            # Option
-            # ------------------------------------------------
-
             "option",
             "option_name",
             "product_id",
-
-            # ------------------------------------------------
-            # Value
-            # ------------------------------------------------
-
             "name",
             "slug",
             "sort_order",
             "is_active",
-
-            # ------------------------------------------------
-            # Computed
-            # ------------------------------------------------
-
             "is_available",
             "variant_count",
             "active_variant_count",
@@ -80,6 +69,7 @@ class ProductOptionValueSerializer(
 
         read_only_fields = [
             "id",
+            "option",
             "option_name",
             "product_id",
             "is_available",
@@ -97,8 +87,6 @@ class PublicProductOptionValueSerializer(
 ):
     """
     Read-only ProductOptionValue representation for customers.
-
-    Only public-facing information is exposed.
     """
 
     is_available = serializers.ReadOnlyField()
@@ -121,17 +109,17 @@ class PublicProductOptionValueSerializer(
 # Product Option Serializer
 # ============================================================
 
-class ProductOptionSerializer(
-    serializers.ModelSerializer,
-):
+class ProductOptionSerializer(serializers.ModelSerializer):
     """
     Serializer for ProductOption.
 
     Option values are nested read-only representations.
-
-    Creating/updating option values should be handled through
-    the appropriate service or dedicated endpoint.
     """
+
+    product = serializers.CharField(
+        source="product_id",
+        read_only=True,
+    )
 
     values = ProductOptionValueSerializer(
         many=True,
@@ -162,32 +150,13 @@ class ProductOptionSerializer(
         model = ProductOption
 
         fields = [
-            # ------------------------------------------------
-            # Identity
-            # ------------------------------------------------
-
             "id",
             "product",
-
-            # ------------------------------------------------
-            # Option
-            # ------------------------------------------------
-
             "name",
             "slug",
             "sort_order",
             "is_active",
-
-            # ------------------------------------------------
-            # Values
-            # ------------------------------------------------
-
             "values",
-
-            # ------------------------------------------------
-            # Computed
-            # ------------------------------------------------
-
             "value_count",
             "active_value_count",
             "has_values",
@@ -197,6 +166,7 @@ class ProductOptionSerializer(
 
         read_only_fields = [
             "id",
+            "product",
             "value_count",
             "active_value_count",
             "has_values",
@@ -237,9 +207,8 @@ class PublicProductOptionSerializer(
         """
         Return only active option values.
 
-        If values have already been prefetched with a filtered
-        queryset, use the prefetched collection to avoid an
-        additional query.
+        Use prefetched values when available to avoid
+        additional database queries.
         """
 
         values = getattr(
@@ -251,13 +220,8 @@ class PublicProductOptionSerializer(
         if values is None:
             values = (
                 obj.values
-                .filter(
-                    is_active=True,
-                )
-                .order_by(
-                    "sort_order",
-                    "name",
-                )
+                .filter(is_active=True)
+                .order_by("sort_order", "name")
             )
 
         return PublicProductOptionValueSerializer(
@@ -277,9 +241,6 @@ class ProductVariantOptionValueNestedSerializer(
     """
     Read-only representation used inside ProductVariant
     responses.
-
-    This serializer is intentionally lightweight because it is
-    commonly rendered as part of a product/variant response.
     """
 
     option = serializers.CharField(

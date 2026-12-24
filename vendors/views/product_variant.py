@@ -1,11 +1,15 @@
-
 from django.db import transaction
+from django.db.models import Prefetch
 
 from rest_framework import generics
 from rest_framework.exceptions import NotFound
 
 from accounts.permissions import IsApprovedVendor
-from vendors.models import Product, ProductVariant
+from vendors.models import (
+    Product,
+    ProductVariant,
+    ProductVariantImage,
+)
 
 from vendors.serializers.product_variant import (
     ProductVariantSerializer,
@@ -40,13 +44,44 @@ class ProductVariantListCreateView(generics.ListCreateAPIView):
         if product is None:
             return ProductVariant.objects.none()
 
+        variant_option_link_model = (
+            ProductVariant._meta
+            .get_field("variant_option_values")
+            .related_model
+        )
+
+        option_links = (
+            variant_option_link_model.objects
+            .select_related(
+                "option_value",
+                "option_value__option",
+            )
+        )
+
+        active_images = (
+            ProductVariantImage.objects
+            .filter(is_active=True)
+            .order_by(
+                "-is_primary",
+                "display_order",
+                "created_at",
+            )
+        )
+
         return (
             ProductVariant.objects
             .filter(product=product)
             .prefetch_related(
-                "option_values",
-                "option_values__option",
-                "images",
+                Prefetch(
+                    "variant_option_values",
+                    queryset=option_links,
+                    to_attr="_prefetched_variant_option_links",
+                ),
+                Prefetch(
+                    "images",
+                    queryset=active_images,
+                    to_attr="_prefetched_variant_images",
+                ),
             )
         )
 
@@ -57,30 +92,28 @@ class ProductVariantListCreateView(generics.ListCreateAPIView):
         if product is None:
             raise NotFound("Product not found.")
 
-        variant = serializer.save(product=product)
+        requested_default = serializer.validated_data.get(
+            "is_default",
+            False,
+        )
 
-        if variant.is_default:
+        # Clear the existing default before saving the new variant.
+        # This is required by unique_default_variant_per_product.
+        if requested_default:
             ProductVariant.objects.filter(
                 product=product,
                 is_default=True,
-            ).exclude(
-                pk=variant.pk,
-            ).update(
-                is_default=False,
-            )
+            ).update(is_default=False)
 
+        variant = serializer.save(product=product)
+
+        # Ensure every product with variants has a default.
         if not ProductVariant.objects.filter(
             product=product,
             is_default=True,
         ).exists():
             variant.is_default = True
-            variant.save(
-                update_fields=[
-                    "is_default",
-                    "updated_at",
-                ]
-            )
-
+            variant.save(update_fields=["is_default", "updated_at"])
 
 class ProductVariantDetailView(
     generics.RetrieveUpdateDestroyAPIView
@@ -102,6 +135,30 @@ class ProductVariantDetailView(
         return ProductVariantSerializer
 
     def get_queryset(self):
+        variant_option_link_model = (
+            ProductVariant._meta
+            .get_field("variant_option_values")
+            .related_model
+        )
+
+        option_links = (
+            variant_option_link_model.objects
+            .select_related(
+                "option_value",
+                "option_value__option",
+            )
+        )
+
+        active_images = (
+            ProductVariantImage.objects
+            .filter(is_active=True)
+            .order_by(
+                "-is_primary",
+                "display_order",
+                "created_at",
+            )
+        )
+
         return (
             ProductVariant.objects
             .filter(
@@ -109,9 +166,16 @@ class ProductVariantDetailView(
                 product_id=self.kwargs["product_id"],
             )
             .prefetch_related(
-                "option_values",
-                "option_values__option",
-                "images",
+                Prefetch(
+                    "variant_option_values",
+                    queryset=option_links,
+                    to_attr="_prefetched_variant_option_links",
+                ),
+                Prefetch(
+                    "images",
+                    queryset=active_images,
+                    to_attr="_prefetched_variant_images",
+                ),
             )
         )
 
@@ -124,30 +188,26 @@ class ProductVariantDetailView(
             variant.is_default,
         )
 
-        variant = serializer.save()
-
+        # Clear other defaults before saving this variant as default.
         if requested_default:
             ProductVariant.objects.filter(
                 product=variant.product,
                 is_default=True,
             ).exclude(
                 pk=variant.pk,
-            ).update(
-                is_default=False,
-            )
+            ).update(is_default=False)
 
-        elif not ProductVariant.objects.filter(
+        variant = serializer.save()
+
+        # If the updated variant is not default and no other default
+        # exists, restore the default invariant.
+        if not ProductVariant.objects.filter(
             product=variant.product,
             is_default=True,
         ).exists():
             variant.is_default = True
-            variant.save(
-                update_fields=[
-                    "is_default",
-                    "updated_at",
-                ]
-            )
-
+            variant.save(update_fields=["is_default", "updated_at"])
+            
     @transaction.atomic
     def perform_destroy(self, instance):
         product = instance.product
