@@ -18,7 +18,7 @@ from vendors.views.product_manager_variants import (
 )
 from vendors.views.product_manager_variant_images import (
     StoreManagerProductVariantImageDetailView,
-    StoreManagerProductVariantImageListCreateView,
+    StoreManagerProductVariantImageListView,
 )
 from vendors.views.product_manager_options import (
     StoreManagerProductOptionListCreateView,
@@ -111,7 +111,7 @@ urlpatterns = [
 
     path(
         "products/<uuid:product_id>/variants/<uuid:variant_id>/images/",
-        StoreManagerProductVariantImageListCreateView.as_view(),
+        StoreManagerProductVariantImageListView.as_view(),
         name="product-variant-image-list-create",
     ),
 

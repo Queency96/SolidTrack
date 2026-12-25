@@ -61,6 +61,7 @@ class StoreManagerProductImageDetailView(
             .filter(
                 product__store_id=assignment.store_id,
                 product__vendor_id=assignment.vendor_id,
+                product_id=self.kwargs["product_id"],
             )
             .select_related(
                 "product",

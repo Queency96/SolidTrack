@@ -99,7 +99,7 @@ class StoreManagerCategoryOptionsView(
         category_options = (
             CategoryOption.objects
             .filter(
-                category_id=category.pk,  # type: ignore
+                category=category,
                 is_active=True,
             )
             .only(

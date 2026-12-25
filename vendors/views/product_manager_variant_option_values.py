@@ -1,6 +1,4 @@
-
 from rest_framework import generics
-from accounts.permissions import IsApprovedVendor
 from rest_framework.permissions import IsAuthenticated
 
 from vendors.models import ProductVariantOptionValue
@@ -22,7 +20,7 @@ class StoreManagerProductVariantOptionValueListCreateView(
     reserved for Vendors.
     """
 
-    permission_classes = [IsApprovedVendor]
+    permission_classes = [IsAuthenticated]
     serializer_class = ProductVariantOptionValueSerializer
     queryset = ProductVariantOptionValue.objects.none()
 

@@ -1,4 +1,3 @@
-
 from django.db import transaction
 from rest_framework import generics
 from rest_framework.exceptions import NotFound
@@ -16,14 +15,6 @@ class StoreManagerProductInventoryView(
     StoreManagerAccessMixin,
     generics.RetrieveUpdateAPIView,
 ):
-    """
-    Retrieve or update inventory for a product belonging to the
-    authenticated Store Manager's assigned store.
-
-    Only stock_quantity, track_inventory, and
-    low_stock_threshold can be changed.
-    """
-
     permission_classes = [IsAuthenticated]
     serializer_class = StoreManagerProductInventorySerializer
     http_method_names = ["get", "patch", "head", "options"]
@@ -40,33 +31,17 @@ class StoreManagerProductInventoryView(
             raise NotFound("Product not found.")
 
         self.check_object_permissions(self.request, product)
-
         return product
 
     @transaction.atomic
     def perform_update(self, serializer):
-        serializer.save(
-            update_fields=[
-                "stock_quantity",
-                "track_inventory",
-                "low_stock_threshold",
-                "updated_at",
-            ]
-        )
+        serializer.save()
 
 
 class StoreManagerVariantInventoryView(
     StoreManagerAccessMixin,
     generics.RetrieveUpdateAPIView,
 ):
-    """
-    Retrieve or update inventory for a variant belonging to a
-    product in the authenticated Store Manager's assigned store.
-
-    Only stock_quantity, track_inventory, and
-    low_stock_threshold can be changed.
-    """
-
     permission_classes = [IsAuthenticated]
     serializer_class = StoreManagerVariantInventorySerializer
     http_method_names = ["get", "patch", "head", "options"]
@@ -75,7 +50,7 @@ class StoreManagerVariantInventoryView(
         return (
             ProductVariant.objects
             .filter(
-                product__in=self.get_manager_queryset(), # type: ignore
+                product__in=self.get_manager_queryset(),
                 product_id=self.kwargs["product_id"],
                 pk=self.kwargs["variant_id"],
             )
@@ -94,16 +69,8 @@ class StoreManagerVariantInventoryView(
             raise NotFound("Product variant not found.")
 
         self.check_object_permissions(self.request, variant)
-
         return variant
 
     @transaction.atomic
     def perform_update(self, serializer):
-        serializer.save(
-            update_fields=[
-                "stock_quantity",
-                "track_inventory",
-                "low_stock_threshold",
-                "updated_at",
-            ]
-        )
+        serializer.save()

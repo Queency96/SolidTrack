@@ -5,19 +5,18 @@ from rest_framework.permissions import IsAuthenticated
 
 from vendors.models import ProductVariant, ProductVariantImage
 from vendors.serializers.product import ProductVariantImageSerializer
-from vendors.services.product_variant_image import (
-    ProductVariantImageService,
-)
 from vendors.views.product_manager import StoreManagerAccessMixin
 
 
-class StoreManagerProductVariantImageListCreateView(
+class StoreManagerProductVariantImageListView(
     StoreManagerAccessMixin,
-    generics.ListCreateAPIView,
+    generics.ListAPIView,
 ):
     """
-    List and add images for a variant belonging to the manager's
-    assigned store.
+    Read-only image listing for a variant belonging to the
+    manager's assigned store.
+
+    Image uploads and configuration are reserved for Vendors.
     """
 
     permission_classes = [IsAuthenticated]
@@ -26,7 +25,7 @@ class StoreManagerProductVariantImageListCreateView(
     def get_variant(self):
         return get_object_or_404(
             ProductVariant.objects.filter(
-                product__in=self.get_manager_queryset() # type: ignore
+                product__in=self.get_manager_queryset()
             ),
             pk=self.kwargs["variant_id"],
             product_id=self.kwargs["product_id"],
@@ -41,22 +40,16 @@ class StoreManagerProductVariantImageListCreateView(
             .order_by("display_order", "created_at")
         )
 
-    def perform_create(self, serializer):
-        image = ProductVariantImageService.create_image(
-            variant=self.get_variant(),
-            validated_data=serializer.validated_data,
-        )
-
-        serializer.instance = image
-
 
 class StoreManagerProductVariantImageDetailView(
     StoreManagerAccessMixin,
-    generics.RetrieveUpdateDestroyAPIView,
+    generics.RetrieveAPIView,
 ):
     """
-    Retrieve, update, or remove an image belonging to a variant
-    in the manager's assigned store.
+    Read-only image detail for a variant belonging to the
+    manager's assigned store.
+
+    Store Managers cannot upload, update, or delete variant images.
     """
 
     permission_classes = [IsAuthenticated]
@@ -68,9 +61,9 @@ class StoreManagerProductVariantImageDetailView(
         return (
             ProductVariantImage.objects
             .filter(
-                variant__product__store_id=assignment.store_id, # type: ignore
-                variant__product__vendor_id=assignment.vendor_id, # type: ignore
-                variant__product_id=self.kwargs["product_id"], # type: ignore
+                variant__product__store_id=assignment.store_id,
+                variant__product__vendor_id=assignment.vendor_id,
+                variant__product_id=self.kwargs["product_id"],
                 variant_id=self.kwargs["variant_id"],
             )
             .select_related(
@@ -80,14 +73,3 @@ class StoreManagerProductVariantImageDetailView(
                 "variant__product__vendor",
             )
         )
-
-    def perform_update(self, serializer):
-        image = ProductVariantImageService.update_image(
-            image=serializer.instance,
-            validated_data=serializer.validated_data,
-        )
-
-        serializer.instance = image
-
-    def perform_destroy(self, instance):
-        ProductVariantImageService.delete_image(instance) # type: ignore
